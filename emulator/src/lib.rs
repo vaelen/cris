@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 use cris_isa::Instruction;
-use cris_devices::MmioDevice;
+use cris_devices::{AccessSize, MmioDevice};
 
 pub const MEM_SIZE: usize = 16 * 1024 * 1024;
 pub const MMIO_BASE: usize = 0xF000_0000;
@@ -416,27 +416,52 @@ impl Cpu {
         self.regs[REG_SR as usize] = (sr & !(SR_Z | SR_N | SR_C)) | z | n | c;
     }
 
-    fn read(&self, addr: u32, n: usize) -> Result<u32, Error> {
+    fn read(&mut self, addr: u32, n: usize) -> Result<u32, Error> {
         let start = addr as usize;
-        if n > MEM_SIZE || start > MEM_SIZE - n {
-            return Err(Error::OutOfBounds { address: addr });
+        if n <= MEM_SIZE && start <= MEM_SIZE - n {
+            let mut v = 0u32;
+            for i in 0..n {
+                v |= (self.mem[start + i] as u32) << (8 * i);
+            }
+            return Ok(v);
         }
-        let mut v = 0u32;
-        for i in 0..n {
-            v |= (self.mem[start + i] as u32) << (8 * i);
+        if start >= MMIO_BASE {
+            let s = addr as u64;
+            for slot in &mut self.mmio {
+                if s >= slot.base as u64 && s + n as u64 <= slot.base as u64 + slot.size as u64 {
+                    return Ok(slot.device.read(addr - slot.base, map_size(n)));
+                }
+            }
         }
-        Ok(v)
+        Err(Error::OutOfBounds { address: addr })
     }
 
     fn write(&mut self, addr: u32, n: usize, v: u32) -> Result<(), Error> {
         let start = addr as usize;
-        if n > MEM_SIZE || start > MEM_SIZE - n {
-            return Err(Error::OutOfBounds { address: addr });
+        if n <= MEM_SIZE && start <= MEM_SIZE - n {
+            for i in 0..n {
+                self.mem[start + i] = (v >> (8 * i)) as u8;
+            }
+            return Ok(());
         }
-        for i in 0..n {
-            self.mem[start + i] = (v >> (8 * i)) as u8;
+        if start >= MMIO_BASE {
+            let s = addr as u64;
+            for slot in &mut self.mmio {
+                if s >= slot.base as u64 && s + n as u64 <= slot.base as u64 + slot.size as u64 {
+                    slot.device.write(addr - slot.base, map_size(n), v);
+                    return Ok(());
+                }
+            }
         }
-        Ok(())
+        Err(Error::OutOfBounds { address: addr })
+    }
+}
+
+fn map_size(n: usize) -> AccessSize {
+    match n {
+        1 => AccessSize::Byte,
+        2 => AccessSize::HalfWord,
+        _ => AccessSize::Word,
     }
 }
 
@@ -801,5 +826,58 @@ mod tests {
         assert!(panic_on(&mut cpu, 0xF000_0100, 8, Some(UART_IRQ)), "duplicate IRQ must panic");
         assert!(panic_on(&mut cpu, UART_BASE, 8, None), "overlapping window must panic");
         assert!(panic_on(&mut cpu, UART_BASE + 4, 8, None), "overlapping window must panic");
+    }
+
+    #[test]
+    fn mmio_dispatch_round_trip() {
+        use std::cell::RefCell;
+        use std::io::Write;
+        use std::rc::Rc;
+        use cris_devices::{Uart, UART_BASE};
+
+        struct SharedVec(Rc<RefCell<Vec<u8>>>);
+        impl Write for SharedVec {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let out = Rc::new(RefCell::new(Vec::new()));
+        let prog = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(),      // x1 = UART_BASE
+            Instruction::Li { rd: 2, imm: b'Z' as i32 }.encode(),  // x2 = 'Z'
+            Instruction::Sb { rs1: 1, rs2: 2, imm: 0 }.encode(),   // transmit 'Z'
+            Instruction::Lw { rd: 3, rs1: 1, imm: 4 }.encode(),    // x3 = UART_STATUS
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x140 }.encode(), // stash status in RAM
+            Instruction::Halt.encode(),
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), Uart::new(Box::new(SharedVec(out.clone()))));
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(100).unwrap();
+
+        assert_eq!(*out.borrow(), b"Z");
+        assert_eq!(cpu.regs[3], 1); // TX ready, no RX
+    }
+
+    #[test]
+    fn unmapped_mmio_traps() {
+        use cris_devices::{Uart, UART_BASE};
+
+        let prog = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(),
+            Instruction::Li { rd: 2, imm: 1 }.encode(),
+            Instruction::Sw { rs1: 1, rs2: 2, imm: 0x1000 }.encode(), // beyond the 8-byte window
+            Instruction::Halt.encode(),
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), Uart::new(Box::new(std::io::sink())));
+        cpu.load_program(0, &prog).unwrap();
+        let err = cpu.run(100).unwrap_err();
+        assert_eq!(err, Error::OutOfBounds { address: 0xF000_1000 });
     }
 }
