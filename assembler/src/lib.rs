@@ -724,4 +724,14 @@ done: halt
         let word = u32::from_le_bytes(segs[0].1[0..4].try_into().unwrap());
         assert_eq!(word, (0x09 << 27) | (1 << 20) | 0xFFFF);
     }
+
+    #[test]
+    fn flat_image_zero_fills() {
+        let segs = vec![(0u32, vec![1, 2, 3, 4]), (0x10, vec![9])];
+        let img = to_flat_image(&segs);
+        assert_eq!(img.len(), 0x11);
+        assert_eq!(&img[0..4], &[1, 2, 3, 4]);
+        assert_eq!(&img[4..0x10], &[0; 12]);
+        assert_eq!(img[0x10], 9);
+    }
 }
