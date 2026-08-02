@@ -15,6 +15,7 @@ model.
 ## Documentation
 
 - [instruction_set.md](instruction_set.md) - the full ISA reference as implemented
+- [devices.md](devices.md) - the memory-mapped I/O devices and how to use them
 
 ## Build and Test
 
