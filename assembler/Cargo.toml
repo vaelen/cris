@@ -1,0 +1,12 @@
+[package]
+name = "cris_as"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+cris_isa = { path = "../cris_isa" }
+cris_ihex = { path = "../ihex" }
+
+[dev-dependencies]
+cris_emu = { path = "../emulator" }
