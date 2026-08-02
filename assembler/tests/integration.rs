@@ -1,0 +1,75 @@
+// Copyright 2026 Andrew C. Young <andrew@vaelen.org>
+// SPDX-License-Identifier: MIT
+
+use std::cell::RefCell;
+use std::io::Write;
+use std::rc::Rc;
+
+use cris_as::assemble;
+use cris_devices::{Uart, UART_BASE, UART_IRQ, UART_SIZE};
+use cris_emu::Cpu;
+
+struct SharedVec(Rc<RefCell<Vec<u8>>>);
+
+impl Write for SharedVec {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn load_segments(cpu: &mut Cpu, segs: &[(u32, Vec<u8>)]) {
+    for (addr, data) in segs {
+        cpu.load_program(*addr, data).unwrap();
+    }
+}
+
+#[test]
+fn hello_world_via_uart() {
+    let src = "\
+main: la x1, msg
+      la x3, 0xF0000000
+      li x4, 1
+loop: lbu x2, [x1 + 0]
+      beq x2, x0, done
+      sb [x3 + 0], x2
+      add x1, x1, x4
+      jmp loop
+done: halt
+msg:  .byte 'H', 'e', 'l', 'l', 'o', 0
+";
+    let segs = assemble(src).unwrap();
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut cpu = Cpu::new();
+    cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(SharedVec(out.clone()))));
+    load_segments(&mut cpu, &segs);
+    cpu.run(1000).unwrap();
+    assert_eq!(*out.borrow(), b"Hello");
+}
+
+#[test]
+fn irq_handler_from_assembled_ivt() {
+    let src = "\
+.org 0
+      ei
+loop: jmp loop
+.org 0x80
+      la x1, 0xF0000000
+      lb x3, [x1 + 0]
+      reti
+.org 0xFFFC00
+.word 0, 0, 0, 0x80
+";
+    let segs = assemble(src).unwrap();
+    let mut uart = Uart::new(Box::new(std::io::sink()));
+    uart.push_rx(b'Q');
+    let mut cpu = Cpu::new();
+    cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), uart);
+    load_segments(&mut cpu, &segs);
+    let err = cpu.run(1000);
+    assert_eq!(err, Err(cris_emu::Error::StepLimit));
+    assert_eq!(cpu.regs[3], b'Q' as u32);
+}

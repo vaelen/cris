@@ -6,6 +6,7 @@ version = 4
 name = "cris_as"
 version = "0.1.0"
 dependencies = [
+ "cris_devices",
  "cris_emu",
  "cris_ihex",
  "cris_isa",
