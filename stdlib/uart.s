@@ -5,6 +5,9 @@
 # Label-based library for the CRIS emulator's UART devices. Paste this file
 # into a program (or include it once the assembler supports includes). It has
 # no .org; code and data sit wherever the program places them.
+# Calling code must be within the assembler's signed 16-bit branch/call range
+# of these routines (about ±32 KB) — paste this file near the code that calls it.
+# putc/puts busy-wait forever if called before uart_init sets uart_base.
 #
 # Conventions (matching the monitor):
 #   first argument in x1
@@ -14,8 +17,9 @@
 
 # uart_init: x1 = UART base address, x2 = IRQ vector. Stores both and
 # installs uart_irq_handler at that vector. Does not enable interrupts.
-# Clobbers x3, x4, x5, and x13 — the one routine that does not preserve
-# x2..x13; call it before your program has live state to keep.
+# Clobbers x3, x4, and x5 — the one routine that does not preserve
+# x2..x13 (x13 is saved and restored); call it before your program has
+# live state to keep.
 uart_init:
   push x9
   push x13
@@ -35,7 +39,7 @@ uart_init:
   ret x9
 
 # putc: write the low byte of x1 to the UART, waiting for TX ready.
-# Preserves x9..x13.
+# Preserves x2..x13.
 putc:
   push x9
   push x2
@@ -58,7 +62,7 @@ putc_tx:
   ret x9
 
 # puts: print the NUL-terminated string at x1 by calling putc for each byte.
-# Preserves x9..x13.
+# Preserves x2..x13.
 puts:
   push x9
   push x1
@@ -84,6 +88,7 @@ puts_done:
 # uart_irq_handler: installed by uart_init at the configured IRQ vector.
 # Placeholder; services nothing yet. reti restores SR and the return PC
 # that the trap pushed.
+# Future servicing must read DATA ([base + 0]) to acknowledge received bytes.
 uart_irq_handler:
   reti
 
