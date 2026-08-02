@@ -7,6 +7,7 @@ pub mod macro_expander;
 mod include;
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use crate::expr::eval;
 use crate::lexer::Line;
@@ -287,7 +288,12 @@ fn split_once(text: &str, c: char) -> Option<(&str, &str)> {
 }
 
 pub fn assemble(source: &str) -> Result<Vec<(u32, Vec<u8>)>, AsmError> {
-    let lines = macro_expander::expand(&lexer::lex(source))?;
+    assemble_with_base(source, Path::new(""))
+}
+
+pub fn assemble_with_base(source: &str, base: &Path) -> Result<Vec<(u32, Vec<u8>)>, AsmError> {
+    let lines = include::expand(source, base)?;
+    let lines = macro_expander::expand(&lines)?;
     let (assembled, symbols) = pass1(&lines)?;
     pass2(&assembled, &symbols)
 }

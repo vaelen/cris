@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 use std::io::Write;
+use std::path::Path;
 use std::rc::Rc;
 
-use cris_as::assemble;
+use cris_as::{assemble, assemble_with_base};
 use cris_devices::{Uart, UART_BASE, UART_IRQ, UART_SIZE};
 use cris_emu::Cpu;
 
@@ -72,4 +73,44 @@ loop: jmp loop
     let err = cpu.run(1000);
     assert_eq!(err, Err(cris_emu::Error::StepLimit));
     assert_eq!(cpu.regs[3], b'Q' as u32);
+}
+
+fn tmpdir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("cris_as_int_{}_{}", std::process::id(), name));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn macro_in_included_file_is_usable() {
+    let dir = tmpdir("int_macro");
+    std::fs::write(dir.join("macros.s"), ".macro set r, v\n  li \\r, \\v\n.endm\n").unwrap();
+    let src = ".include \"macros.s\"\nset x1, 42\nhalt\n";
+    let segs = assemble_with_base(src, &dir).unwrap();
+    assert_eq!(segs[0].1.len(), 2 * 4);
+}
+
+#[test]
+fn include_stdlib_and_print() {
+    let src = "\
+.org 0
+      la x1, 0xF0000000
+      li x2, 3
+      call x9, uart_init
+      la x1, msg
+      call x9, puts
+      li x1, '!'
+      call x9, putc
+      halt
+      .include \"stdlib/uart.s\"
+msg:  .asciiz \"Hello\"
+";
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let segs = assemble_with_base(src, &base).unwrap();
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut cpu = Cpu::new();
+    cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(SharedVec(out.clone()))));
+    load_segments(&mut cpu, &segs);
+    cpu.run(1000).unwrap();
+    assert_eq!(*out.borrow(), b"Hello!");
 }

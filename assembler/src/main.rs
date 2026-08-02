@@ -1,9 +1,10 @@
 // Copyright 2026 Andrew C. Young <andrew@vaelen.org>
 // SPDX-License-Identifier: MIT
 
+use std::path::Path;
 use std::process::ExitCode;
 
-use cris_as::{assemble, to_flat_image};
+use cris_as::{assemble_with_base, to_flat_image};
 
 fn usage() {
     eprintln!("usage: cris_as [-f bin|hex] [-o out] input.s");
@@ -55,7 +56,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let segments = match assemble(&source) {
+    let base = Path::new(&input).parent().unwrap_or_else(|| Path::new(""));
+    let segments = match assemble_with_base(&source, base) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{input}:{}: {}", e.line, e.message);
