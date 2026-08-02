@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "cris_devices"
+version = "0.1.0"
+
+[[package]]
 name = "cris_emu"
 version = "0.1.0"
 dependencies = [
