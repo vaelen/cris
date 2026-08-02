@@ -69,7 +69,9 @@ pub(crate) fn expand(lines: &[Line]) -> Result<Vec<Line>, AsmError> {
             }
             for bl in &m.body {
                 let mut text = bl.text.clone();
-                for (idx, param) in m.params.iter().enumerate() {
+                let mut params: Vec<(usize, &String)> = m.params.iter().enumerate().collect();
+                params.sort_by_key(|(_, p)| std::cmp::Reverse(p.len()));
+                for (idx, param) in params {
                     let token = format!("\\{param}");
                     text = text.replace(&token, args[idx]);
                 }
@@ -120,6 +122,21 @@ mod tests {
         let out = expand(&lex(src)).unwrap();
         let texts: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, vec!["li x1, 1", "li x2, 2", "halt"]);
+    }
+
+    #[test]
+    fn prefix_params_substitute_correctly() {
+        let src = "\
+.macro m a, a1
+  li x1, \\a1
+  li x2, \\a
+.endm
+      m 5, 7
+      halt
+";
+        let out = expand(&lex(src)).unwrap();
+        let texts: Vec<&str> = out.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["li x1, 7", "li x2, 5", "halt"]);
     }
 
     #[test]
