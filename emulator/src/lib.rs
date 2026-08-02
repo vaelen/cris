@@ -95,8 +95,15 @@ impl Cpu {
         for _ in 0..max_steps {
             let mut raised = Vec::new();
             for slot in &mut self.mmio {
-                if slot.device.irq_pending() && let Some(v) = slot.irq {
-                    raised.push(v);
+                if slot.device.irq_pending() {
+                    debug_assert!(
+                        slot.irq.is_some(),
+                        "device at {:#x} raised an IRQ without an assigned vector",
+                        slot.base
+                    );
+                    if let Some(v) = slot.irq {
+                        raised.push(v);
+                    }
                 }
             }
             self.pending_irqs.extend(raised);
@@ -468,7 +475,8 @@ fn map_size(n: usize) -> AccessSize {
     match n {
         1 => AccessSize::Byte,
         2 => AccessSize::HalfWord,
-        _ => AccessSize::Word,
+        4 => AccessSize::Word,
+        _ => unreachable!("access width must be 1, 2, or 4"),
     }
 }
 
@@ -869,6 +877,23 @@ mod tests {
 
         assert_eq!(*out.borrow(), b"Z");
         assert_eq!(cpu.regs[3], 1); // TX ready, no RX
+    }
+
+    #[test]
+    fn straddling_mmio_access_faults() {
+        use cris_devices::{Uart, UART_BASE};
+
+        let prog = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(), // x1 = UART_BASE
+            Instruction::Li { rd: 2, imm: 1 }.encode(),       // x2 = 1
+            Instruction::Sw { rs1: 1, rs2: 2, imm: 6 }.encode(), // 4-byte write at +6 straddles the 8-byte window
+            Instruction::Halt.encode(),
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), Uart::new(Box::new(std::io::sink())));
+        cpu.load_program(0, &prog).unwrap();
+        let err = cpu.run(100).unwrap_err();
+        assert_eq!(err, Error::OutOfBounds { address: 0xF000_0006 });
     }
 
     #[test]

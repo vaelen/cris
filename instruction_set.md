@@ -188,7 +188,9 @@ Devices are attached with `Cpu::attach_device(base, size, irq, device)`.
 Adding a device: implement the `cris_devices::MmioDevice` trait (`read`,
 `write`, optional `irq_pending`), pick a free IRQ vector (3 or higher; 0–2 are
 reserved for CPU exceptions), and attach it. A device has at most one IRQ line;
-a handler is installed by writing its address to `IVT_BASE + 4 * vector`.
+a handler is installed by writing its address to `IVT_BASE + 4 * vector`. When
+`irq_pending` reports true, the device MUST clear its pending-interrupt state,
+so the interrupt is not re-delivered at every instruction boundary.
 
 ### UART (vector 3)
 

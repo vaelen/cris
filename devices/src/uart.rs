@@ -6,10 +6,15 @@ use std::io::Write;
 
 use crate::mmio::{AccessSize, MmioDevice};
 
+/// Base address of the UART window.
 pub const UART_BASE: u32 = 0xF000_0000;
+/// Size of the UART window in bytes.
 pub const UART_SIZE: u32 = 8;
+/// IRQ vector raised when a byte is received.
 pub const UART_IRQ: u8 = 3;
+/// Receive/transmit data register: byte access only.
 pub const UART_DATA: u32 = 0x00;
+/// Status register: bit 0 = TX ready, bit 1 = RX available.
 pub const UART_STATUS: u32 = 0x04;
 
 pub struct Uart {

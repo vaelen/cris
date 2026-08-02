@@ -1,16 +1,26 @@
 // Copyright 2026 Andrew C. Young <andrew@vaelen.org>
 // SPDX-License-Identifier: MIT
 
+/// The width of a memory-mapped access, matching the ISA load/store sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccessSize {
+    /// 1 byte (LB/SB).
     Byte,
+    /// 2 bytes (LH/SH).
     HalfWord,
+    /// 4 bytes (LW/SW).
     Word,
 }
 
+/// A device that lives in the MMIO window and handles CPU accesses.
 pub trait MmioDevice {
+    /// Read `size` bytes at `offset` relative to this device's base.
     fn read(&mut self, offset: u32, size: AccessSize) -> u32;
+    /// Write `value` at `offset` relative to this device's base.
     fn write(&mut self, offset: u32, size: AccessSize, value: u32);
+    /// Whether this device currently has a pending interrupt.
+    /// Called once per instruction boundary; devices MUST clear their pending
+    /// state when reporting true (edge semantics: one report per interrupt).
     fn irq_pending(&mut self) -> bool {
         false
     }
@@ -36,7 +46,7 @@ mod tests {
     }
 
     #[test]
-    fn access_size_is_copy_and_compareable() {
+    fn access_size_is_copy_and_comparable() {
         assert_eq!(AccessSize::Byte, AccessSize::Byte);
         assert_ne!(AccessSize::Byte, AccessSize::Word);
         let s = AccessSize::HalfWord;
