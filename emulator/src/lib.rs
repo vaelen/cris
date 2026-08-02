@@ -107,6 +107,7 @@ impl Cpu {
         for _ in 0..max_steps {
             let mut raised = Vec::new();
             for slot in &mut self.mmio {
+                slot.device.step();
                 if slot.device.irq_pending() {
                     debug_assert!(
                         slot.irq.is_some(),
@@ -853,6 +854,30 @@ mod tests {
         assert!(panic_on(&mut cpu, 0xF000_0100, 8, Some(UART_IRQ)), "duplicate IRQ must panic");
         assert!(panic_on(&mut cpu, UART_BASE, 8, None), "overlapping window must panic");
         assert!(panic_on(&mut cpu, UART_BASE + 4, 8, None), "overlapping window must panic");
+    }
+
+    #[test]
+    fn run_calls_device_step() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct StepCounter(Rc<RefCell<usize>>);
+        impl MmioDevice for StepCounter {
+            fn read(&mut self, _offset: u32, _size: AccessSize) -> u32 {
+                0
+            }
+            fn write(&mut self, _offset: u32, _size: AccessSize, _value: u32) {}
+            fn step(&mut self) {
+                *self.0.borrow_mut() += 1;
+            }
+        }
+
+        let counter = Rc::new(RefCell::new(0usize));
+        let mut cpu = Cpu::new();
+        cpu.attach_device(MMIO_BASE as u32, 4, None, StepCounter(counter.clone()));
+        // All-zero memory decodes as Halt at address 0, so exactly one step runs.
+        cpu.run(10).unwrap();
+        assert_eq!(*counter.borrow(), 1);
     }
 
     #[test]
