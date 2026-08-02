@@ -21,15 +21,16 @@ pub fn emit(segments: &[(u32, Vec<u8>)]) -> Result<String, IhexError> {
     for w in segs.windows(2) {
         let (a1, d1) = &w[0];
         let (a2, _) = &w[1];
-        if *a2 < a1 + d1.len() as u32 {
+        if (*a2 as u64) < (*a1 as u64 + d1.len() as u64) {
             return Err(IhexError { line: 0, message: format!("overlapping segments at 0x{a2:x}") });
         }
     }
     let mut out = String::new();
     let mut base: Option<u32> = None;
     for (addr, data) in &segs {
-        for chunk in data.chunks(16) {
-            let high = addr >> 16;
+        for (offset, chunk) in data.chunks(16).enumerate() {
+            let chunk_addr = addr + offset as u32 * 16;
+            let high = chunk_addr >> 16;
             if base != Some(high) {
                 let rec = [2u8, 0, 0, 4, (high >> 8) as u8, high as u8];
                 out.push_str(&format!(":{:02X}{:04X}{:02X}{:04X}{:02X}\n", 2, 0, 4, high & 0xFFFF, checksum(&rec)));
@@ -37,7 +38,7 @@ pub fn emit(segments: &[(u32, Vec<u8>)]) -> Result<String, IhexError> {
             }
             let mut record = Vec::new();
             record.push(chunk.len() as u8);
-            record.extend_from_slice(&(*addr as u16).to_be_bytes());
+            record.extend_from_slice(&(chunk_addr as u16).to_be_bytes());
             record.push(0);
             record.extend_from_slice(chunk);
             out.push(':');
@@ -70,8 +71,8 @@ pub fn parse(text: &str) -> Result<Vec<(u32, Vec<u8>)>, IhexError> {
         let len = hex_byte(body, 0, line)? as usize;
         let addr = ((hex_byte(body, 2, line)? as u16) << 8) | hex_byte(body, 4, line)? as u16;
         let rectype = hex_byte(body, 6, line)?;
-        if body.len() < 8 + 2 * len + 2 {
-            return Err(IhexError { line, message: "record too short".into() });
+        if body.len() != 8 + 2 * len + 2 {
+            return Err(IhexError { line, message: format!("record length mismatch: declared {len} data bytes") });
         }
         let mut record = Vec::new();
         record.push(len as u8);
@@ -88,6 +89,9 @@ pub fn parse(text: &str) -> Result<Vec<(u32, Vec<u8>)>, IhexError> {
             0x00 => chunks.push(((base | addr as u32), record[4..].to_vec())),
             0x01 => saw_eof = true,
             0x04 => {
+                if len != 2 {
+                    return Err(IhexError { line, message: format!("type 04 record must have 2 data bytes, got {len}") });
+                }
                 let v = ((record[4] as u32) << 8) | record[5] as u32;
                 base = v << 16;
             }
@@ -176,5 +180,32 @@ mod tests {
     fn emit_rejects_overlap() {
         let segs = vec![(0u32, vec![1, 2, 3, 4]), (2u32, vec![5, 6])];
         assert!(emit(&segs).is_err());
+    }
+
+    #[test]
+    fn round_trip_multi_chunk() {
+        let long: Vec<u8> = (0..32).map(|i| i as u8).collect();
+        let segs = vec![
+            (0x0080u32, long),
+            (0xFFF0u32, vec![0x11u8; 32]),
+        ];
+        let hex = emit(&segs).unwrap();
+        assert!(hex.contains(":020000040001"), "must re-emit type-04 mid-segment:\n{hex}");
+        assert_eq!(parse(&hex).unwrap(), segs);
+    }
+
+    #[test]
+    fn parse_rejects_short_type04() {
+        // len=1 and len=0 type-04 records with valid checksums must error, not panic
+        let err = parse(":0100000400FB\n").unwrap_err();
+        assert!(err.message.contains("must have 2"), "got: {}", err.message);
+        assert!(parse(":0000000400FC\n").is_err());
+    }
+
+    #[test]
+    fn parse_rejects_length_mismatch() {
+        // valid len=2 record plus one stray trailing hex byte
+        let err = parse(":020000000000FE00\n").unwrap_err();
+        assert!(err.message.contains("length"), "got: {}", err.message);
     }
 }
