@@ -1,9 +1,13 @@
 // Copyright 2026 Andrew C. Young <andrew@vaelen.org>
 // SPDX-License-Identifier: MIT
 
+use std::collections::VecDeque;
+
 use cris_isa::Instruction;
+use cris_devices::{AccessSize, MmioDevice};
 
 pub const MEM_SIZE: usize = 16 * 1024 * 1024;
+pub const MMIO_BASE: usize = 0xF000_0000;
 pub const IVT_BASE: usize = MEM_SIZE - 1024;
 pub const REG_SR: u8 = 14;
 pub const REG_SP: u8 = 15;
@@ -46,7 +50,15 @@ pub struct Cpu {
     pub regs: [u32; 16],
     pub ip: u32,
     pub mem: Vec<u8>,
-    pending_irq: Option<u8>,
+    pending_irqs: VecDeque<u8>,
+    mmio: Vec<MmioSlot>,
+}
+
+pub struct MmioSlot {
+    pub base: u32,
+    pub size: u32,
+    pub irq: Option<u8>,
+    pub device: Box<dyn MmioDevice>,
 }
 
 impl Default for Cpu {
@@ -58,7 +70,8 @@ impl Default for Cpu {
             regs,
             ip: 0,
             mem: vec![0; MEM_SIZE],
-            pending_irq: None,
+            pending_irqs: VecDeque::new(),
+            mmio: Vec::new(),
         }
     }
 }
@@ -80,8 +93,22 @@ impl Cpu {
 
     pub fn run(&mut self, max_steps: u64) -> Result<(), Error> {
         for _ in 0..max_steps {
+            let mut raised = Vec::new();
+            for slot in &mut self.mmio {
+                if slot.device.irq_pending() {
+                    debug_assert!(
+                        slot.irq.is_some(),
+                        "device at {:#x} raised an IRQ without an assigned vector",
+                        slot.base
+                    );
+                    if let Some(v) = slot.irq {
+                        raised.push(v);
+                    }
+                }
+            }
+            self.pending_irqs.extend(raised);
             if self.regs[REG_SR as usize] & SR_I != 0
-                && let Some(v) = self.pending_irq.take()
+                && let Some(v) = self.pending_irqs.pop_front()
                 && !self.trap(v)?
             {
                 return Err(Error::UnhandledInterrupt { vector: v });
@@ -104,9 +131,39 @@ impl Cpu {
     }
 
     pub fn raise_irq(&mut self, vector: u8) {
-        if vector as usize * 4 < 1024 {
-            self.pending_irq = Some(vector);
+        self.pending_irqs.push_back(vector);
+    }
+
+    pub fn attach_device(
+        &mut self,
+        base: u32,
+        size: u32,
+        irq: Option<u8>,
+        device: impl MmioDevice + 'static,
+    ) {
+        assert!(base >= MMIO_BASE as u32, "device base {base:#x} is below MMIO_BASE");
+        if let Some(v) = irq {
+            assert!(v >= 3, "IRQ vectors 0-2 are reserved for CPU exceptions");
         }
+        let lo = base as u64;
+        let hi = lo + size as u64;
+        for slot in &self.mmio {
+            let slo = slot.base as u64;
+            let shi = slo + slot.size as u64;
+            assert!(
+                hi <= slo || lo >= shi,
+                "MMIO window {base:#x}..{hi:#x} overlaps existing device at {slo:#x}"
+            );
+            if let (Some(a), Some(b)) = (irq, slot.irq) {
+                assert!(a != b, "IRQ vector {a} already claimed by another device");
+            }
+        }
+        self.mmio.push(MmioSlot {
+            base,
+            size,
+            irq,
+            device: Box::new(device),
+        });
     }
 
     fn trap(&mut self, vector: u8) -> Result<bool, Error> {
@@ -373,27 +430,53 @@ impl Cpu {
         self.regs[REG_SR as usize] = (sr & !(SR_Z | SR_N | SR_C)) | z | n | c;
     }
 
-    fn read(&self, addr: u32, n: usize) -> Result<u32, Error> {
+    fn read(&mut self, addr: u32, n: usize) -> Result<u32, Error> {
         let start = addr as usize;
-        if n > MEM_SIZE || start > MEM_SIZE - n {
-            return Err(Error::OutOfBounds { address: addr });
+        if n <= MEM_SIZE && start <= MEM_SIZE - n {
+            let mut v = 0u32;
+            for i in 0..n {
+                v |= (self.mem[start + i] as u32) << (8 * i);
+            }
+            return Ok(v);
         }
-        let mut v = 0u32;
-        for i in 0..n {
-            v |= (self.mem[start + i] as u32) << (8 * i);
+        if start >= MMIO_BASE {
+            let s = addr as u64;
+            for slot in &mut self.mmio {
+                if s >= slot.base as u64 && s + n as u64 <= slot.base as u64 + slot.size as u64 {
+                    return Ok(slot.device.read(addr - slot.base, map_size(n)));
+                }
+            }
         }
-        Ok(v)
+        Err(Error::OutOfBounds { address: addr })
     }
 
     fn write(&mut self, addr: u32, n: usize, v: u32) -> Result<(), Error> {
         let start = addr as usize;
-        if n > MEM_SIZE || start > MEM_SIZE - n {
-            return Err(Error::OutOfBounds { address: addr });
+        if n <= MEM_SIZE && start <= MEM_SIZE - n {
+            for i in 0..n {
+                self.mem[start + i] = (v >> (8 * i)) as u8;
+            }
+            return Ok(());
         }
-        for i in 0..n {
-            self.mem[start + i] = (v >> (8 * i)) as u8;
+        if start >= MMIO_BASE {
+            let s = addr as u64;
+            for slot in &mut self.mmio {
+                if s >= slot.base as u64 && s + n as u64 <= slot.base as u64 + slot.size as u64 {
+                    slot.device.write(addr - slot.base, map_size(n), v);
+                    return Ok(());
+                }
+            }
         }
-        Ok(())
+        Err(Error::OutOfBounds { address: addr })
+    }
+}
+
+fn map_size(n: usize) -> AccessSize {
+    match n {
+        1 => AccessSize::Byte,
+        2 => AccessSize::HalfWord,
+        4 => AccessSize::Word,
+        _ => unreachable!("access width must be 1, 2, or 4"),
     }
 }
 
@@ -736,5 +819,124 @@ mod tests {
         let mut cpu = Cpu::new();
         cpu.run(10).unwrap();
         assert_eq!(cpu.ip, 4);
+    }
+
+    #[test]
+    fn attach_device_validation() {
+        use cris_devices::{Uart, UART_BASE, UART_IRQ, UART_SIZE};
+
+        let mut cpu = Cpu::new();
+        let panic_on = |cpu: &mut Cpu, base, size, irq| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpu.attach_device(base, size, irq, Uart::new(Box::new(std::io::sink())));
+            }))
+            .is_err()
+        };
+
+        assert!(panic_on(&mut cpu, 0x1000, 8, Some(UART_IRQ)), "base below MMIO_BASE must panic");
+        assert!(panic_on(&mut cpu, UART_BASE, 8, Some(1)), "reserved IRQ vector must panic");
+        assert!(panic_on(&mut cpu, UART_BASE, 8, Some(2)), "reserved IRQ vector must panic");
+
+        cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(std::io::sink())));
+        assert!(panic_on(&mut cpu, 0xF000_0100, 8, Some(UART_IRQ)), "duplicate IRQ must panic");
+        assert!(panic_on(&mut cpu, UART_BASE, 8, None), "overlapping window must panic");
+        assert!(panic_on(&mut cpu, UART_BASE + 4, 8, None), "overlapping window must panic");
+    }
+
+    #[test]
+    fn mmio_dispatch_round_trip() {
+        use std::cell::RefCell;
+        use std::io::Write;
+        use std::rc::Rc;
+        use cris_devices::{Uart, UART_BASE};
+
+        struct SharedVec(Rc<RefCell<Vec<u8>>>);
+        impl Write for SharedVec {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let out = Rc::new(RefCell::new(Vec::new()));
+        let prog = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(),      // x1 = UART_BASE
+            Instruction::Li { rd: 2, imm: b'Z' as i32 }.encode(),  // x2 = 'Z'
+            Instruction::Sb { rs1: 1, rs2: 2, imm: 0 }.encode(),   // transmit 'Z'
+            Instruction::Lw { rd: 3, rs1: 1, imm: 4 }.encode(),    // x3 = UART_STATUS
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x140 }.encode(), // stash status in RAM
+            Instruction::Halt.encode(),
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), Uart::new(Box::new(SharedVec(out.clone()))));
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(100).unwrap();
+
+        assert_eq!(*out.borrow(), b"Z");
+        assert_eq!(cpu.regs[3], 1); // TX ready, no RX
+    }
+
+    #[test]
+    fn straddling_mmio_access_faults() {
+        use cris_devices::{Uart, UART_BASE};
+
+        let prog = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(), // x1 = UART_BASE
+            Instruction::Li { rd: 2, imm: 1 }.encode(),       // x2 = 1
+            Instruction::Sw { rs1: 1, rs2: 2, imm: 6 }.encode(), // 4-byte write at +6 straddles the 8-byte window
+            Instruction::Halt.encode(),
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), Uart::new(Box::new(std::io::sink())));
+        cpu.load_program(0, &prog).unwrap();
+        let err = cpu.run(100).unwrap_err();
+        assert_eq!(err, Error::OutOfBounds { address: 0xF000_0006 });
+    }
+
+    #[test]
+    fn uart_irq_delivers_to_handler() {
+        use cris_devices::{Uart, UART_BASE};
+
+        let mut uart = Uart::new(Box::new(std::io::sink()));
+        uart.push_rx(b'Q');
+
+        let prog = assemble(&[
+            Instruction::Ei.encode(),          // 0x00
+            Instruction::Halt.encode(),        // 0x04
+        ]);
+        let handler = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(), // 0x80
+            Instruction::Lbu { rd: 3, rs1: 1, imm: 0 }.encode(), // x3 = UART_DATA (byte-only register)
+            Instruction::Reti.encode(),
+        ]);
+
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), uart);
+        cpu.load_program(0, &prog).unwrap();
+        cpu.load_program(0x80, &handler).unwrap();
+        set_ivt(&mut cpu, 3, 0x80);
+
+        cpu.run(20).unwrap();
+        assert_eq!(cpu.regs[3], b'Q' as u32);
+    }
+
+    #[test]
+    fn unmapped_mmio_traps() {
+        use cris_devices::{Uart, UART_BASE};
+
+        let prog = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(),
+            Instruction::Li { rd: 2, imm: 1 }.encode(),
+            Instruction::Sw { rs1: 1, rs2: 2, imm: 0x1000 }.encode(), // beyond the 8-byte window
+            Instruction::Halt.encode(),
+        ]);
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), Uart::new(Box::new(std::io::sink())));
+        cpu.load_program(0, &prog).unwrap();
+        let err = cpu.run(100).unwrap_err();
+        assert_eq!(err, Error::OutOfBounds { address: 0xF000_1000 });
     }
 }

@@ -171,6 +171,37 @@ address (`PC + imm`), using the sign-extended immediate.
   a hard error (`UnhandledInterrupt { vector }`, `UnknownInstruction`,
   `DivisionByZero`, or `OutOfBounds`).
 
+## Memory-Mapped I/O (MMIO)
+
+Devices live at and above `MMIO_BASE = 0xF0000000`, above the 16 MB RAM
+region. Addresses there dispatch to a registered device; addresses in the gap
+between the end of RAM and `MMIO_BASE`, or within the MMIO region with no
+device (or a device window that does not fully contain the access), trap to
+the out-of-bounds exception vector 2 (or error if unhandled).
+
+| Region  | Addresses                    |
+|---------|------------------------------|
+| RAM     | `0x00000000` – `0x00FFFFFF`  |
+| MMIO    | `0xF0000000` and above       |
+
+Devices are attached with `Cpu::attach_device(base, size, irq, device)`.
+Adding a device: implement the `cris_devices::MmioDevice` trait (`read`,
+`write`, optional `irq_pending`), pick a free IRQ vector (3 or higher; 0–2 are
+reserved for CPU exceptions), and attach it. A device has at most one IRQ line;
+a handler is installed by writing its address to `IVT_BASE + 4 * vector`. When
+`irq_pending` reports true, the device MUST clear its pending-interrupt state,
+so the interrupt is not re-delivered at every instruction boundary.
+
+### UART (vector 3)
+
+- Base `0xF0000000`, window 8 bytes.
+- `UART_DATA` (offset 0x00): write a byte to transmit; read pops a received
+  byte (0 if none). Byte access only.
+- `UART_STATUS` (offset 0x04): bit 0 = TX ready, bit 1 = RX available.
+  Any-width read.
+- Transmit output goes to the emulator's host stdout; received bytes are
+  injected by the host (`Uart::push_rx`), which raises vector 3.
+
 ## Errors
 `Cpu::run` returns an error that halts the machine:
 - `UnknownInstruction { word, ip }` — opcode or funct not decoded, no handler.
