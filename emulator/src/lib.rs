@@ -21,13 +21,14 @@ const EXC_DIV: u8 = 0;
 const EXC_INVALID: u8 = 1;
 const EXC_OOB: u8 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     UnknownInstruction { word: u32, ip: u32 },
     OutOfBounds { address: u32 },
     DivisionByZero,
     UnhandledInterrupt { vector: u8 },
     StepLimit,
+    Load { message: String },
 }
 
 impl std::fmt::Display for Error {
@@ -42,6 +43,7 @@ impl std::fmt::Display for Error {
                 write!(f, "interrupt vector {vector} has no handler installed")
             }
             Error::StepLimit => write!(f, "step limit exceeded"),
+            Error::Load { message } => write!(f, "{message}"),
         }
     }
 }
@@ -88,6 +90,16 @@ impl Cpu {
             return Err(Error::OutOfBounds { address: addr });
         }
         self.mem[start..end].copy_from_slice(data);
+        Ok(())
+    }
+
+    pub fn load_hex(&mut self, text: &str) -> Result<(), Error> {
+        let segments = cris_ihex::parse(text).map_err(|e| Error::Load {
+            message: format!("line {}: {}", e.line, e.message),
+        })?;
+        for (addr, data) in segments {
+            self.load_program(addr, &data)?;
+        }
         Ok(())
     }
 
@@ -938,5 +950,34 @@ mod tests {
         cpu.load_program(0, &prog).unwrap();
         let err = cpu.run(100).unwrap_err();
         assert_eq!(err, Error::OutOfBounds { address: 0xF000_1000 });
+    }
+
+    #[test]
+    fn load_hex_multiple_segments() {
+        let segments = vec![
+            (0u32, vec![1, 2, 3, 4]),
+            (0x80u32, b"abcd".to_vec()),
+        ];
+        let hex = cris_ihex::emit(&segments).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.load_hex(&hex).unwrap();
+        assert_eq!(&cpu.mem[0..4], &[1, 2, 3, 4]);
+        assert_eq!(&cpu.mem[0x80..0x84], b"abcd");
+    }
+
+    #[test]
+    fn load_hex_runs_program() {
+        let prog = Instruction::Halt.encode();
+        let hex = cris_ihex::emit(&[(0u32, prog.to_le_bytes().to_vec())]).unwrap();
+        let mut cpu = Cpu::new();
+        cpu.load_hex(&hex).unwrap();
+        cpu.run(10).unwrap();
+    }
+
+    #[test]
+    fn load_hex_bad_input_errors() {
+        let mut cpu = Cpu::new();
+        let err = cpu.load_hex(":00000001FE\n").unwrap_err();
+        assert!(matches!(err, Error::Load { .. }));
     }
 }

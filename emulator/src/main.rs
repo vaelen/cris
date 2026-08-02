@@ -10,10 +10,11 @@ const DEFAULT_STEPS: u64 = 10_000_000;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some(path) = args.iter().find(|a| !a.starts_with("--")) else {
-        eprintln!("usage: cris_emu <program.bin> [--steps N]");
+    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if files.is_empty() {
+        eprintln!("usage: cris_emu <program.bin|program.hex>... [--steps N]");
         return ExitCode::from(2);
-    };
+    }
     let steps = match args.iter().position(|a| a == "--steps") {
         Some(i) => match args.get(i + 1).and_then(|s| s.parse::<u64>().ok()) {
             Some(n) => n,
@@ -25,19 +26,40 @@ fn main() -> ExitCode {
         None => DEFAULT_STEPS,
     };
 
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("cannot read {path}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-
     let mut cpu = Cpu::new();
     cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(std::io::stdout())));
-    if let Err(e) = cpu.load_program(0, &bytes) {
-        eprintln!("failed to load {path}: {e}");
-        return ExitCode::FAILURE;
+    let mut loaded_bin = false;
+    for path in files {
+        if path.ends_with(".hex") {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("cannot read {path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = cpu.load_hex(&text) {
+                eprintln!("failed to load {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        } else {
+            if loaded_bin {
+                eprintln!("{path}: only one non-hex file may be loaded (it is placed at address 0)");
+                return ExitCode::FAILURE;
+            }
+            let bytes = match std::fs::read(path) {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("cannot read {path}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            if let Err(e) = cpu.load_program(0, &bytes) {
+                eprintln!("failed to load {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+            loaded_bin = true;
+        }
     }
 
     match cpu.run(steps) {
