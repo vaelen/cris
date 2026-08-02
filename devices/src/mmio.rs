@@ -24,6 +24,9 @@ pub trait MmioDevice {
     fn irq_pending(&mut self) -> bool {
         false
     }
+    /// Advance the device one CPU step (e.g., pump a socket).
+    /// Called once per instruction boundary before `irq_pending()`.
+    fn step(&mut self) {}
 }
 
 #[cfg(test)]
@@ -43,6 +46,12 @@ mod tests {
     fn default_irq_pending_is_false() {
         let mut d = Stub;
         assert!(!d.irq_pending());
+    }
+
+    #[test]
+    fn default_step_is_noop() {
+        let mut d = Stub;
+        d.step();
     }
 
     #[test]
