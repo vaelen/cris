@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use cris_as::{assemble, assemble_with_base};
-use cris_devices::{Uart, UART_BASE, UART_IRQ, UART_SIZE};
+use cris_devices::{Rng, Uart, RNG_BASE, RNG_SIZE, UART_BASE, UART_IRQ, UART_SIZE};
 use cris_emu::Cpu;
 
 struct SharedVec(Rc<RefCell<Vec<u8>>>);
@@ -168,4 +168,21 @@ buf:  .space 16
     load_segments(&mut cpu, &segs);
     cpu.run(2000).unwrap();
     assert_eq!(*out.borrow(), b"0|12345|-42|2147483647|-2147483648");
+}
+
+#[test]
+fn sort_example_runs() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("examples");
+    let src = std::fs::read_to_string(base.join("sort.s")).unwrap();
+    let segs = assemble_with_base(&src, &base).unwrap();
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut cpu = Cpu::new();
+    cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(SharedVec(out.clone()))));
+    cpu.attach_device(RNG_BASE, RNG_SIZE, None, Rng::new());
+    load_segments(&mut cpu, &segs);
+    cpu.run(2_000_000).unwrap();
+    let s = String::from_utf8_lossy(&out.borrow()).into_owned();
+    assert!(s.contains("Unsorted:"), "missing unsorted header");
+    assert!(s.contains("Sorted:"), "missing sorted header");
+    assert!(s.contains("sorted: OK"), "sort self-check failed");
 }
