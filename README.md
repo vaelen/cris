@@ -1,11 +1,9 @@
 # CRIS - Custom RISC Instruction Set
 
 A minimal 32-bit RISC architecture with a Rust instruction encoder/decoder and
-a cycle-accurate* emulator. Designed for teaching and hobby CPU work, with a
-small instruction set, 16 general-purpose registers, and a hardware-style
-interrupt/exception model.
-
-*Not cycle-accurate; "emulator" here means functional correctness only.
+an emulator. Designed for teaching and hobby CPU work, with a small instruction
+set, 16 general-purpose registers, and a hardware-style interrupt/exception
+model.
 
 ## Workspace
 
