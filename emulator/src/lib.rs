@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 use cris_isa::Instruction;
+use cris_devices::MmioDevice;
 
 pub const MEM_SIZE: usize = 16 * 1024 * 1024;
+pub const MMIO_BASE: usize = 0xF000_0000;
 pub const IVT_BASE: usize = MEM_SIZE - 1024;
 pub const REG_SR: u8 = 14;
 pub const REG_SP: u8 = 15;
@@ -47,6 +49,14 @@ pub struct Cpu {
     pub ip: u32,
     pub mem: Vec<u8>,
     pending_irq: Option<u8>,
+    mmio: Vec<MmioSlot>,
+}
+
+pub struct MmioSlot {
+    pub base: u32,
+    pub size: u32,
+    pub irq: Option<u8>,
+    pub device: Box<dyn MmioDevice>,
 }
 
 impl Default for Cpu {
@@ -59,6 +69,7 @@ impl Default for Cpu {
             ip: 0,
             mem: vec![0; MEM_SIZE],
             pending_irq: None,
+            mmio: Vec::new(),
         }
     }
 }
@@ -107,6 +118,38 @@ impl Cpu {
         if vector as usize * 4 < 1024 {
             self.pending_irq = Some(vector);
         }
+    }
+
+    pub fn attach_device(
+        &mut self,
+        base: u32,
+        size: u32,
+        irq: Option<u8>,
+        device: impl MmioDevice + 'static,
+    ) {
+        assert!(base >= MMIO_BASE as u32, "device base {base:#x} is below MMIO_BASE");
+        if let Some(v) = irq {
+            assert!(v >= 3, "IRQ vectors 0-2 are reserved for CPU exceptions");
+        }
+        let lo = base as u64;
+        let hi = lo + size as u64;
+        for slot in &self.mmio {
+            let slo = slot.base as u64;
+            let shi = slo + slot.size as u64;
+            assert!(
+                hi <= slo || lo >= shi,
+                "MMIO window {base:#x}..{hi:#x} overlaps existing device at {slo:#x}"
+            );
+            if let (Some(a), Some(b)) = (irq, slot.irq) {
+                assert!(a != b, "IRQ vector {a} already claimed by another device");
+            }
+        }
+        self.mmio.push(MmioSlot {
+            base,
+            size,
+            irq,
+            device: Box::new(device),
+        });
     }
 
     fn trap(&mut self, vector: u8) -> Result<bool, Error> {
@@ -736,5 +779,27 @@ mod tests {
         let mut cpu = Cpu::new();
         cpu.run(10).unwrap();
         assert_eq!(cpu.ip, 4);
+    }
+
+    #[test]
+    fn attach_device_validation() {
+        use cris_devices::{Uart, UART_BASE, UART_IRQ, UART_SIZE};
+
+        let mut cpu = Cpu::new();
+        let panic_on = |cpu: &mut Cpu, base, size, irq| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                cpu.attach_device(base, size, irq, Uart::new(Box::new(std::io::sink())));
+            }))
+            .is_err()
+        };
+
+        assert!(panic_on(&mut cpu, 0x1000, 8, Some(UART_IRQ)), "base below MMIO_BASE must panic");
+        assert!(panic_on(&mut cpu, UART_BASE, 8, Some(1)), "reserved IRQ vector must panic");
+        assert!(panic_on(&mut cpu, UART_BASE, 8, Some(2)), "reserved IRQ vector must panic");
+
+        cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(std::io::sink())));
+        assert!(panic_on(&mut cpu, 0xF000_0100, 8, Some(UART_IRQ)), "duplicate IRQ must panic");
+        assert!(panic_on(&mut cpu, UART_BASE, 8, None), "overlapping window must panic");
+        assert!(panic_on(&mut cpu, UART_BASE + 4, 8, None), "overlapping window must panic");
     }
 }

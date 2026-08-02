@@ -10,6 +10,7 @@ version = "0.1.0"
 name = "cris_emu"
 version = "0.1.0"
 dependencies = [
+ "cris_devices",
  "cris_isa",
 ]
 

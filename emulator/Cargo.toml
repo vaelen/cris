@@ -6,3 +6,4 @@ license = "MIT"
 
 [dependencies]
 cris_isa = { path = "../cris_isa" }
+cris_devices = { path = "../devices" }
