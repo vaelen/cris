@@ -3,6 +3,7 @@
 
 pub mod expr;
 pub mod lexer;
+pub mod macro_expander;
 
 use std::collections::HashMap;
 
@@ -181,7 +182,7 @@ fn split_once(text: &str, c: char) -> Option<(&str, &str)> {
 }
 
 pub fn assemble(source: &str) -> Result<Vec<(u32, Vec<u8>)>, AsmError> {
-    let lines = lexer::lex(source);
+    let lines = macro_expander::expand(&lexer::lex(source))?;
     let (assembled, symbols) = pass1(&lines)?;
     pass2(&assembled, &symbols)
 }
@@ -693,6 +694,28 @@ done: halt
         assert_eq!(segs.len(), 2);
         assert_eq!(segs[0], (0x00, Instruction::Halt.encode().to_le_bytes().to_vec()));
         assert_eq!(segs[1], (0x80, Instruction::Reti.encode().to_le_bytes().to_vec()));
+    }
+
+    #[test]
+    fn assemble_with_macro() {
+        let src = "\
+.macro store_at r, v
+  li x7, \\v
+  sw [\\r], x7
+.endm
+      la x1, 0x100
+      store_at x1, 42
+      halt
+";
+        let segs = assemble(src).unwrap();
+        assert_eq!(segs[0].1.len(), 6 * 4);
+        let words: Vec<u32> = segs[0]
+            .1
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(Instruction::decode(words[3]), Some(Instruction::Li { rd: 7, imm: 42 }));
+        assert_eq!(Instruction::decode(words[4]), Some(Instruction::Sw { rs1: 1, rs2: 7, imm: 0 }));
     }
 
     #[test]
