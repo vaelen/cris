@@ -206,13 +206,15 @@ correctly even when they appear later in the file.
 Directives are statements that control assembly rather than emitting a
 machine instruction.
 
-| Directive         | Meaning                                                         |
-| ----------------- | --------------------------------------------------------------- |
-| `.byte e1, e2, …` | emit one byte per expression (the low 8 bits of each value)     |
-| `.word e1, e2, …` | emit one 4-byte little-endian word per expression               |
-| `.space n`        | emit `n` zero bytes                                             |
-| `.org addr`       | set the current address to `addr`; moving backwards is an error |
-| `.equ name, expr` | define constant `name` with the value of `expr`                 |
+| Directive               | Meaning                                                         |
+| ----------------------- | --------------------------------------------------------------- |
+| `.byte e1, e2, …`       | emit one byte per expression (the low 8 bits of each value)     |
+| `.ascii "s1", "s2", …`  | emit the bytes of each quoted string                            |
+| `.asciiz "s1", "s2", …` | like `.ascii`, appending a NUL byte after each string           |
+| `.word e1, e2, …`       | emit one 4-byte little-endian word per expression               |
+| `.space n`              | emit `n` zero bytes                                             |
+| `.org addr`             | set the current address to `addr`; moving backwards is an error |
+| `.equ name, expr`       | define constant `name` with the value of `expr`                 |
 
 Notes:
 
@@ -221,6 +223,10 @@ Notes:
 - `.org` is useful for placing code at a specific address, for example the
   exception vector table at the top of memory.
 - `.byte` and `.word` accept comma-separated lists.
+- `.ascii` and `.asciiz` accept one or more double-quoted strings. Inside a
+  string, C-style escapes are decoded: `\a \b \f \n \r \t \v \\ \' \" \? \0`
+  and `\xHH` (1–2 hex digits). `#` inside a string is literal, not a comment.
+  `.asciiz` appends a NUL byte after each string.
 
 ## Macros
 
