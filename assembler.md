@@ -102,3 +102,101 @@ label addresses or `.equ` constants; any undefined symbol is an error.
 
 Register aliases are valid only in register slots of an instruction, never
 inside expressions.
+
+## Instructions
+
+Instructions are 4 bytes (one machine word) unless noted. Operands are
+comma-separated. Registers are `x0`–`x15` or the aliases `sp`/`sr`.
+
+Immediate fields are 16 bits. `li` and `lui` mask their immediate to 16
+bits. All other 16-bit immediate fields are range-checked to
+`-32768..=32767`; an out-of-range value is an assembly error. `int` uses
+the low 8 bits of its immediate. Memory offsets are signed 16-bit
+immediates in `[rs1 + imm]`.
+
+### ALU (register)
+`rd = rs1 op rs2` for all of these:
+
+| Mnemonic           | Semantics                                    |
+| ------------------ | -------------------------------------------- |
+| `add rd, rs1, rs2` | `rd = rs1 + rs2` (wrapping)                  |
+| `sub rd, rs1, rs2` | `rd = rs1 - rs2` (wrapping)                  |
+| `mul rd, rs1, rs2` | `rd = rs1 * rs2` (wrapping)                  |
+| `div rd, rs1, rs2` | `rd = rs1 / rs2` (signed; div-by-zero traps) |
+| `and rd, rs1, rs2` | `rd = rs1 & rs2`                             |
+| `or rd, rs1, rs2`  | `rd = rs1 \| rs2`                            |
+| `xor rd, rs1, rs2` | `rd = rs1 ^ rs2`                             |
+| `rem rd, rs1, rs2` | `rd = rs1 % rs2` (signed; div-by-zero traps) |
+| `adc rd, rs1, rs2` | `rd = rs1 + rs2 + carry`                     |
+| `sbc rd, rs1, rs2` | `rd = rs1 - rs2 - borrow`                    |
+
+### Shifts and Immediates
+
+| Mnemonic           | Semantics                                     |
+| ------------------ | --------------------------------------------- |
+| `sll rd, rs1, imm` | `rd = rs1 << (imm & 31)`                      |
+| `srl rd, rs1, imm` | `rd = rs1 >> (imm & 31)` (logical)            |
+| `sra rd, rs1, imm` | `rd = rs1 >> (imm & 31)` (arithmetic)         |
+| `li rd, imm`       | `rd = zero_extend(imm)` (never sign-extended) |
+| `lui rd, imm`      | `rd = (imm & 0xFFFF) << 16`                   |
+
+### Memory Access
+
+| Mnemonic              | Semantics                  |
+| --------------------- | -------------------------- |
+| `lb rd, [rs1 + imm]`  | load byte, sign-extend     |
+| `lh rd, [rs1 + imm]`  | load halfword, sign-extend |
+| `lw rd, [rs1 + imm]`  | load word                  |
+| `lbu rd, [rs1 + imm]` | load byte, zero-extend     |
+| `lhu rd, [rs1 + imm]` | load halfword, zero-extend |
+| `sb [rs1 + imm], rs2` | store low 8 bits           |
+| `sh [rs1 + imm], rs2` | store low 16 bits          |
+| `sw [rs1 + imm], rs2` | store word                 |
+| `push rd`             | `M[sp] = rd; sp -= 4`      |
+| `pop rd`              | `sp += 4; rd = M[sp]`      |
+
+`push`/`pop` form a full-descending stack (`sp` points at the last stored
+word). A bare `[rs1]` is equivalent to `[rs1 + 0]`.
+
+### Control Flow
+
+Branch and call targets are labels or expressions. The assembler computes
+`imm = target − instruction_address` (the machine adds `imm` to the
+instruction's own address) and errors if the offset does not fit signed
+16 bits.
+
+| Mnemonic            | Semantics                            |
+| ------------------- | ------------------------------------ |
+| `ret rs1`           | `pc = rs1`                           |
+| `call rd, imm`      | `rd = pc + 4; pc = pc + imm`         |
+| `beq rs1, rs2, imm` | `if rs1 == rs2: pc += imm`           |
+| `bne rs1, rs2, imm` | `if rs1 != rs2: pc += imm`           |
+| `bgt rs1, rs2, imm` | `if rs1 > rs2` (signed): `pc += imm` |
+| `blt rs1, rs2, imm` | `if rs1 < rs2` (signed): `pc += imm` |
+| `jmp imm`           | `pc = pc + imm`                      |
+
+### System
+
+| Mnemonic  | Semantics                                   |
+| --------- | ------------------------------------------- |
+| `halt`    | stop execution; the machine reports success |
+| `reti`    | `sp += 4; sr = M[sp]; sp += 4; pc = M[sp]`  |
+| `ei`      | enable interrupts (`sr.I = 1`)              |
+| `di`      | disable interrupts (`sr.I = 0`)             |
+| `int imm` | trap to vector `imm & 0xFF`                 |
+
+## The `la` Pseudo-Instruction
+
+`la rd, expr` loads a 32-bit address into a register. It is not a machine
+instruction: it expands to a fixed 3-word sequence (12 bytes) that
+clobbers `x13` (the documented scratch register):
+
+```
+la rd, expr
+  →  lui rd, (expr >> 16) & 0xFFFF
+     li x13, expr & 0xFFFF
+     or rd, rd, x13
+```
+
+The expansion is always 12 bytes, so labels used as the expression resolve
+correctly even when they appear later in the file.
