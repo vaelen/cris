@@ -197,10 +197,22 @@ so the interrupt is not re-delivered at every instruction boundary.
 - Base `0xF0000000`, window 8 bytes.
 - `UART_DATA` (offset 0x00): write a byte to transmit; read pops a received
   byte (0 if none). Byte access only.
-- `UART_STATUS` (offset 0x04): bit 0 = TX ready, bit 1 = RX available.
-  Any-width read.
+- `UART_STATUS` (offset 0x04): bit 0 = TX ready, bit 1 = RX available,
+  bit 2 = DCD (always 1). Any-width read.
 - Transmit output goes to the emulator's host stdout; received bytes are
   injected by the host (`Uart::push_rx`), which raises vector 3.
+
+### Network UART (vector 4)
+
+- Base `0xF000000C`, window 8 bytes, enabled with `--net-port N`.
+- `NET_UART_DATA` (offset 0x00): write a byte to transmit; read pops a
+  received byte (0 if none). Byte access only.
+- `NET_UART_STATUS` (offset 0x04): bit 0 = TX ready, bit 1 = RX available,
+  bit 2 = connected. Any-width read.
+- Listens on TCP port `N` (loopback). Accepts one client at a time; further
+  connection attempts are rejected. Connection open, connection close, and
+  received bytes all raise vector 4; the handler reads `NET_UART_STATUS` to
+  tell them apart.
 
 ## Errors
 `Cpu::run` returns an error that halts the machine:
