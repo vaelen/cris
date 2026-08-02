@@ -44,7 +44,7 @@ impl MmioDevice for Uart {
             (UART_DATA, AccessSize::Byte) => self.rx.pop_front().unwrap_or(0) as u32,
             (UART_STATUS, _) => {
                 let rx_bit = if self.rx.is_empty() { 0 } else { 2 };
-                1 | rx_bit
+                1 | rx_bit | 4 // bit 2: DCD, always asserted
             }
             _ => 0,
         }
@@ -100,9 +100,9 @@ mod tests {
     #[test]
     fn uart_status() {
         let mut uart = Uart::new(Box::new(io::sink()));
-        assert_eq!(uart.read(UART_STATUS, AccessSize::Word), 1);
+        assert_eq!(uart.read(UART_STATUS, AccessSize::Word), 5); // TX ready + DCD
         uart.push_rx(b'x');
-        assert_eq!(uart.read(UART_STATUS, AccessSize::Word), 3);
+        assert_eq!(uart.read(UART_STATUS, AccessSize::Word), 7); // TX ready + RX + DCD
     }
 
     #[test]

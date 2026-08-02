@@ -913,7 +913,7 @@ mod tests {
         cpu.run(100).unwrap();
 
         assert_eq!(*out.borrow(), b"Z");
-        assert_eq!(cpu.regs[3], 1); // TX ready, no RX
+        assert_eq!(cpu.regs[3], 5); // TX ready + DCD, no RX
     }
 
     #[test]
