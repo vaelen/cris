@@ -129,6 +129,8 @@ parse_line:
 pl_cmd:
   li x5, '?'
   beq x2, x5, pl_help
+  li x5, 'r'
+  beq x2, x5, pl_regs
   li x5, 'd'
   beq x2, x5, pl_dump
 pl_usage_hint:
@@ -350,7 +352,6 @@ perror:
 # pl_dump: "d ADDR [COUNT]" - dump COUNT bytes (hex addr, decimal count,
 # default 256) from ADDR. RAM addresses only.
 pl_dump:
-  push x9
   li x2, 2
   add x1, x1, x2
   call x9, parse_hex32
@@ -429,6 +430,116 @@ pd1_done:
   ret x9
 pd1_oob:
   fail s_oob
+
+# pl_regs: "r" - print pre-interrupt register values.
+pl_regs:
+  li x3, 0
+plr_loop:
+  beq x3, x0, plr_v0
+  la x1, entry_sp
+  lw x2, [x1]
+  sll x4, x3, 2
+  li x5, 13
+  bgt x3, x5, plr_trap
+  sub x4, x2, x4
+  lw x5, [x4 + 4]
+  jmp plr_have
+plr_trap:
+  li x5, 15
+  beq x3, x5, plr_sp
+  li x5, 4
+  add x4, x2, x5
+  lw x5, [x4 + 0]
+  jmp plr_have
+plr_sp:
+  li x5, 8
+  add x5, x2, x5
+  jmp plr_have
+plr_v0:
+  li x5, 0
+plr_have:
+  li x1, 14
+  beq x3, x1, plr_sr
+  li x1, 15
+  beq x3, x1, plr_sp_name
+  li x1, 'x'
+  call x9, putc
+  li x1, 10
+  blt x3, x1, plr_t0
+  li x1, '1'
+  call x9, putc
+  li x1, 10
+  sub x1, x3, x1
+  jmp plr_ones
+plr_t0:
+  li x1, '0'
+  call x9, putc
+  add x1, x3, x0
+plr_ones:
+  li x2, 48
+  add x1, x1, x2
+  call x9, putc
+  jmp plr_sep
+plr_sr:
+  li x1, 'S'
+  call x9, putc
+  li x1, 'R'
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+  jmp plr_sep
+plr_sp_name:
+  li x1, 'S'
+  call x9, putc
+  li x1, 'P'
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+plr_sep:
+  li x1, ' '
+  call x9, putc
+  li x1, '='
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+  li x1, '0'
+  call x9, putc
+  li x1, 'x'
+  call x9, putc
+  add x1, x5, x0
+  call x9, hex32
+  call x9, newline
+  li x1, 1
+  add x3, x3, x1
+  li x1, 16
+  blt x3, x1, plr_loop
+  # ip line
+  la x1, entry_sp
+  lw x2, [x1]
+  li x1, 8
+  add x1, x2, x1
+  lw x5, [x1 + 0]
+  li x1, 'i'
+  call x9, putc
+  li x1, 'p'
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+  li x1, '='
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+  li x1, '0'
+  call x9, putc
+  li x1, 'x'
+  call x9, putc
+  add x1, x5, x0
+  call x9, hex32
+  call x9, newline
+  pop x9
+  ret x9
 
 s_err:       .asciiz "error: "
 s_badaddr:  .asciiz "bad address"

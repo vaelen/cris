@@ -248,3 +248,44 @@ fn dump_out_of_range_errors() {
     m.command_prefix("d 1000000 16\n", "error:");
     m.command_prefix("d 0 20000000\n", "error:");
 }
+
+const REGS: [u32; 13] = [
+    0x11110000, 0x22220000, 0x33330000, 0x44440000, 0x55550000, 0x66660000, 0x77770000,
+    0x88880000, 0x99990000, 0x0a0a0000, 0x0b0b0000, 0x0c0c0000, 0x0d0d0000,
+];
+
+#[test]
+fn registers_list_values() {
+    let mut m = boot();
+    let mut expected = String::from("x00 = 0x00000000\r\n");
+    for (i, v) in REGS.iter().enumerate() {
+        expected.push_str(&format!("x{:02} = 0x{:08X}\r\n", i + 1, v));
+    }
+    expected.push_str("SR  = 0x00000004\r\n");
+    expected.push_str("SP  = 0x00FFFBFC\r\n");
+    m.command_prefix("r\n", &expected);
+}
+
+#[test]
+fn registers_preserved_across_commands() {
+    let mut m = boot();
+    m.command_prefix("r\n", "x00 = ");
+    let header = format!(
+        "{}0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n",
+        " ".repeat(12)
+    );
+    // The demo program occupies 0x00..0xa4; 0x100 is past it, so the dump is
+    // all zeros. Verify the dump command still works after `r`.
+    m.command_exact("d 100 4\n", &format!("{header}00000100: 00 00 00 00\r\n"));
+    m.command_prefix("?\n", "CRIS monitor");
+    // The demo loop re-stores x1..x13 every iteration; after several handler
+    // invocations they must be unchanged in the CPU and in memory.
+    for (i, v) in REGS.iter().enumerate() {
+        assert_eq!(m.cpu.regs[i + 1], *v, "register x{} changed", i + 1);
+    }
+    let mut expected = Vec::new();
+    for v in REGS {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(&m.cpu.mem[0x1000..0x1034], &expected[..]);
+}
