@@ -68,23 +68,23 @@ comment, or a statement:
 Expressions are used everywhere a value is needed: immediate operands,
 memory offsets, directive arguments. They are 32-bit wrapping arithmetic.
 
-| Kind | Example | Meaning |
-|------|---------|---------|
-| Decimal | `42` | decimal integer |
-| Hex | `0x2A` | hexadecimal (also `0X2A`) |
-| Binary | `0b101010` | binary (also `0B101010`) |
-| Character | `'*'` | the ASCII value of one character |
+| Kind      | Example    | Meaning                          |
+| --------- | ---------- | -------------------------------- |
+| Decimal   | `42`       | decimal integer                  |
+| Hex       | `0x2A`     | hexadecimal (also `0X2A`)        |
+| Binary    | `0b101010` | binary (also `0B101010`)         |
+| Character | `'*'`      | the ASCII value of one character |
 
 Operators, lowest precedence first:
 
-| Operator | Meaning |
-|----------|---------|
-| `\|` | bitwise OR |
-| `&` | bitwise AND |
-| `<<`, `>>` | shift left, shift right (amount masked with `& 31`) |
-| `+`, `-` | addition, subtraction (wrapping) |
-| `*`, `/` | multiplication, division (wrapping; division by zero is an error) |
-| unary `-` | negation (wrapping) |
+| Operator     | Meaning                                                              |
+| ------------ | -------------------------------------------------------------------- |
+| `\|`         | bitwise OR                                                           |
+| `&`          | bitwise AND                                                          |
+| `<<`, `>>`   | shift left, shift right (amount masked with `& 31`)                  |
+| `+`, `-`     | addition, subtraction (wrapping)                                     |
+| `*`, `/`     | multiplication, division (wrapping; division by zero is an error)    |
+| unary `-`    | negation (wrapping)                                                  |
 
 Parentheses group sub-expressions. Symbol names in an expression resolve to
 label addresses or `.equ` constants; any undefined symbol is an error.
@@ -92,13 +92,13 @@ label addresses or `.equ` constants; any undefined symbol is an error.
 
 ## Registers
 
-| Register | Alias | Purpose |
-|----------|-------|---------|
-| `x0`     | —     | Hardwired zero; writes are ignored |
-| `x1`–`x13` | —  | General purpose |
-| `x13`    | —     | Scratch (clobbered by `la`) |
-| `x14`    | `sr`  | Status register |
-| `x15`    | `sp`  | Stack pointer (grows down) |
+| Register   | Alias   | Purpose                            |
+| ---------- | ------- | ---------------------------------- |
+| `x0`       | —       | Hardwired zero; writes are ignored |
+| `x1`–`x13` | —       | General purpose                    |
+| `x13`      | —       | Scratch (clobbered by `la`)        |
+| `x14`      | `sr`    | Status register                    |
+| `x15`      | `sp`    | Stack pointer (grows down)         |
 
 Register aliases are valid only in register slots of an instruction, never
 inside expressions.
