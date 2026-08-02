@@ -9,6 +9,7 @@ use cris_devices::{
     NetUart, Uart, NET_UART_BASE, NET_UART_IRQ, NET_UART_SIZE, UART_BASE, UART_IRQ, UART_SIZE,
 };
 use cris_emu::Cpu;
+use cris_isa::Instruction;
 
 const MONITOR_S: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../monitor/monitor.s");
 const DEMO_S: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../monitor/demo.s");
@@ -335,4 +336,30 @@ fn set_bad_address_errors() {
     let mut m = boot();
     m.command_prefix("FFFFFFFF: 12\n", "error:");
     m.command_prefix("1000000: 12\n", "error:");
+}
+
+#[test]
+fn jump_resumes_at_address() {
+    let mut m = boot();
+    m.cpu
+        .load_program(0x100, &Instruction::Li { rd: 5, imm: 0xDEAD }.encode().to_le_bytes())
+        .unwrap();
+    m.cpu
+        .load_program(0x104, &Instruction::Halt.encode().to_le_bytes())
+        .unwrap();
+    m.out.clear();
+    m.send("j 100\n");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut halted = false;
+    while !halted && Instant::now() < deadline {
+        halted = m.pump(8);
+    }
+    assert!(halted, "machine did not halt after `j 100`");
+    assert_eq!(m.cpu.regs[5], 0xDEAD);
+}
+
+#[test]
+fn jump_bad_address_errors() {
+    let mut m = boot();
+    m.command_prefix("j 1000000\n", "error:");
 }

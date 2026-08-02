@@ -133,6 +133,8 @@ pl_cmd:
   beq x2, x5, pl_regs
   li x5, 'd'
   beq x2, x5, pl_dump
+  li x5, 'j'
+  beq x2, x5, pl_jump
   li x5, 's'
   beq x2, x5, pl_set
 pl_usage_hint:
@@ -657,6 +659,33 @@ ps_second:
   add x3, x3, x5
   jmp ps_loop
 ps_oob:
+  fail s_oob
+
+# pl_jump: "j ADDR" - resume execution at ADDR after the handler returns, by
+# rewriting the saved return IP (M[E+8]). The handler never jumps directly.
+pl_jump:
+  li x2, 2
+  add x1, x1, x2
+  call x9, parse_hex32
+  beq x8, x0, pj_ok
+  fail s_badaddr
+pj_ok:
+  lui x1, 0x0100
+  srl x5, x2, 31
+  bne x5, x0, pj_oob
+  bgt x2, x1, pj_oob
+  beq x2, x1, pj_oob
+  la x1, entry_sp
+  lw x3, [x1]
+  li x1, 8
+  add x1, x3, x1
+  sw [x1], x2
+  la x1, jumped
+  li x2, 1
+  sw [x1], x2
+  pop x9
+  ret x9
+pj_oob:
   fail s_oob
 
 s_err:       .asciiz "error: "
