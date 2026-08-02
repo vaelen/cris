@@ -289,3 +289,50 @@ fn registers_preserved_across_commands() {
     }
     assert_eq!(&m.cpu.mem[0x1000..0x1034], &expected[..]);
 }
+
+#[test]
+fn set_bare_form_writes_memory() {
+    let mut m = boot();
+    m.out.clear();
+    m.send("100: DE AD BE EF\n");
+    for _ in 0..20 {
+        m.pump(1);
+    }
+    m.out.clear();
+    let header = format!(
+        "{}0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n",
+        " ".repeat(12)
+    );
+    let expected = format!("{header}00000100: DE AD BE EF\r\n");
+    m.command_exact("d 100 4\n", &expected);
+}
+
+#[test]
+fn set_s_form_writes_memory() {
+    let mut m = boot();
+    m.out.clear();
+    m.send("s 110 DE AD\n");
+    for _ in 0..20 {
+        m.pump(1);
+    }
+    m.out.clear();
+    let header = format!(
+        "{}0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n",
+        " ".repeat(12)
+    );
+    let expected = format!("{header}00000110: DE AD\r\n");
+    m.command_exact("d 110 2\n", &expected);
+}
+
+#[test]
+fn set_odd_digits_errors() {
+    let mut m = boot();
+    m.command_prefix("100: D\n", "error:");
+}
+
+#[test]
+fn set_bad_address_errors() {
+    let mut m = boot();
+    m.command_prefix("FFFFFFFF: 12\n", "error:");
+    m.command_prefix("1000000: 12\n", "error:");
+}

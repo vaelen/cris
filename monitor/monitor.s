@@ -125,7 +125,7 @@ parse_line:
   li x5, 9
   beq x4, x5, pl_cmd
   beq x4, x0, pl_cmd
-  jmp pl_usage_hint
+  jmp pl_set_bare
 pl_cmd:
   li x5, '?'
   beq x2, x5, pl_help
@@ -133,6 +133,8 @@ pl_cmd:
   beq x2, x5, pl_regs
   li x5, 'd'
   beq x2, x5, pl_dump
+  li x5, 's'
+  beq x2, x5, pl_set
 pl_usage_hint:
   la x1, msg_usage_hint
   call x9, puts
@@ -268,9 +270,9 @@ ph32_upper:
   jmp ph32_accum
 ph32_lower:
   li x5, 'a'
-  blt x4, x5, ph32_done_fail
+  blt x4, x5, ph32_done
   li x5, 'f'
-  blt x5, x4, ph32_done_fail
+  blt x5, x4, ph32_done
   li x5, 87
   sub x4, x4, x5
 ph32_accum:
@@ -541,10 +543,128 @@ plr_sep:
   pop x9
   ret x9
 
+# parse_hex_digit_at: parse one hex digit at x1.
+#   In:  x1 = pointer
+#   Out: x4 = nibble, x1 advanced past the digit if one was parsed,
+#        x8 = 0 if a digit was parsed else 1. Preserves x2 and x3.
+# Leading spaces/tabs are skipped so byte lists like "DE AD" parse.
+parse_hex_digit_at:
+  push x5
+phd_skip:
+  lbu x4, [x1 + 0]
+  li x5, ' '
+  beq x4, x5, phd_adv
+  li x5, 9
+  beq x4, x5, phd_adv
+  jmp phd_check
+phd_adv:
+  li x5, 1
+  add x1, x1, x5
+  jmp phd_skip
+phd_check:
+  li x5, '0'
+  blt x4, x5, phd_fail
+  li x5, '9'
+  blt x5, x4, phd_upper
+  li x5, '0'
+  sub x4, x4, x5
+  jmp phd_ok
+phd_upper:
+  li x5, 'A'
+  blt x4, x5, phd_lower
+  li x5, 'F'
+  blt x5, x4, phd_lower
+  li x5, 55
+  sub x4, x4, x5
+  jmp phd_ok
+phd_lower:
+  li x5, 'a'
+  blt x4, x5, phd_fail
+  li x5, 'f'
+  blt x5, x4, phd_fail
+  li x5, 87
+  sub x4, x4, x5
+phd_ok:
+  li x5, 1
+  add x1, x1, x5
+  li x8, 0
+  pop x5
+  ret x9
+phd_fail:
+  li x8, 1
+  pop x5
+  ret x9
+
+# pl_set: "s ADDR HEX" - write hex bytes to memory starting at ADDR.
+# NOTE: pl_* handlers are BRANCHED to from parse_line (which already pushed
+# the return address on x9); they must NOT push x9 themselves. End with
+# `pop x9; ret x9` to pop parse_line's saved link.
+pl_set:
+  li x2, 2
+  add x1, x1, x2
+  call x9, parse_hex32
+  beq x8, x0, ps_ok
+  fail s_badaddr
+ps_ok:
+  add x3, x2, x0
+  jmp ps_validate
+
+# pl_set_bare: "ADDR: HEX" - write hex bytes to memory starting at ADDR.
+pl_set_bare:
+  call x9, parse_hex32
+  beq x8, x0, psb_ok
+  fail s_badaddr
+psb_ok:
+  add x3, x2, x0
+  lbu x4, [x1 + 0]
+  li x5, ':'
+  bne x4, x5, psb_nocolon
+  li x5, 1
+  add x1, x1, x5
+  jmp ps_validate
+psb_nocolon:
+  fail s_usage
+
+ps_validate:
+  lui x7, 0x0100
+  srl x5, x3, 31
+  bne x5, x0, ps_oob
+  bgt x3, x7, ps_oob
+  beq x3, x7, ps_oob
+ps_loop:
+  call x9, parse_hex_digit_at
+  beq x8, x0, ps_first
+  pop x9
+  ret x9
+ps_first:
+  la x5, set_nibble
+  sw [x5], x4
+  call x9, parse_hex_digit_at
+  beq x8, x0, ps_second
+  fail s_odd
+ps_second:
+  la x5, set_nibble
+  lw x6, [x5]
+  sll x6, x6, 4
+  or x6, x6, x4
+  lui x7, 0x0100
+  srl x5, x3, 31
+  bne x5, x0, ps_oob
+  bgt x3, x7, ps_oob
+  beq x3, x7, ps_oob
+  sb [x3 + 0], x6
+  li x5, 1
+  add x3, x3, x5
+  jmp ps_loop
+ps_oob:
+  fail s_oob
+
 s_err:       .asciiz "error: "
 s_badaddr:  .asciiz "bad address"
 s_badcount: .asciiz "bad count"
 s_oob:      .asciiz "address out of range"
+s_odd:      .asciiz "odd number of hex digits"
+s_usage:    .asciiz "expected ADDR: HEX or s ADDR HEX"
 hdr:        .asciiz "            0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n"
 msg_help:
   .asciiz "CRIS monitor\r\n"
@@ -563,6 +683,7 @@ linebuf:    .space 256
 line_len:   .space 4
 jumped:     .space 4
 dump_addr:  .space 4
+set_nibble: .space 4
 
 .org 0xFFFC10
 .word mon_start
