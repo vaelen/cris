@@ -63,4 +63,10 @@ mod tests {
         let lines = lex(".ascii \"a#b\", '#', x  # comment\n");
         assert_eq!(lines[0].text, ".ascii \"a#b\", '#', x");
     }
+
+    #[test]
+    fn lexer_escaped_quote_keeps_hash() {
+        let lines = lex(".ascii \"a\\\"#b\"\n");
+        assert_eq!(lines[0].text, ".ascii \"a\\\"#b\"");
+    }
 }
