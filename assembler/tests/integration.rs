@@ -186,3 +186,107 @@ fn sort_example_runs() {
     assert!(s.contains("Sorted:"), "missing sorted header");
     assert!(s.contains("sorted: OK"), "sort self-check failed");
 }
+
+#[test]
+fn qsort_sorts_fixed_arrays() {
+    let src = "\
+.org 0
+      la x1, 0xF0000000
+      li x2, 3
+      call x9, uart_init
+      la x1, bdata
+      li x2, 8
+      li x3, 1
+      call x9, qsort
+      la x1, bdata
+      li x2, 8
+      li x3, 1
+      call x9, print_elems
+      la x1, hdata
+      li x2, 4
+      li x3, 2
+      call x9, qsort
+      la x1, hdata
+      li x2, 4
+      li x3, 2
+      call x9, print_elems
+      la x1, wdata
+      li x2, 4
+      li x3, 4
+      call x9, qsort
+      la x1, wdata
+      li x2, 4
+      li x3, 4
+      call x9, print_elems
+      halt
+# print_elems: x1=base, x2=count, x3=size. Prints each element as decimal
+# followed by a space. Preserves x1..x13.
+print_elems:
+      push x9
+      push x1
+      push x2
+      push x3
+      push x4
+      push x5
+      push x6
+      push x7
+      push x8
+      push x12
+      push x13
+      add x5, x1, x0          # ptr
+      add x8, x2, x0          # count
+      la x7, numbuf
+      li x4, 1
+pe_loop:
+      beq x8, x0, pe_done
+      li x6, 1
+      beq x3, x6, pe_byte
+      li x6, 2
+      beq x3, x6, pe_half
+      lw x1, [x5 + 0]
+      jmp pe_got
+pe_byte:
+      lbu x1, [x5 + 0]
+      jmp pe_got
+pe_half:
+      lhu x1, [x5 + 0]
+pe_got:
+      add x2, x7, x0
+      call x9, itoa
+      add x1, x7, x0
+      call x9, puts
+      li x1, ' '
+      call x9, putc
+      add x5, x5, x3
+      sub x8, x8, x4
+      jmp pe_loop
+pe_done:
+      pop x13
+      pop x12
+      pop x8
+      pop x7
+      pop x6
+      pop x5
+      pop x4
+      pop x3
+      pop x2
+      pop x1
+      pop x9
+      ret x9
+.include \"stdlib/uart.s\"
+.include \"stdlib/itoa.s\"
+.include \"stdlib/qsort.s\"
+bdata:  .byte 9, 3, 7, 1, 5, 0, 4, 2
+hdata:  .byte 5, 0, 1, 0, 9, 0, 3, 0
+wdata:  .word 50, 10, 30, 20
+numbuf: .space 12
+";
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let segs = assemble_with_base(src, &base).unwrap();
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut cpu = Cpu::new();
+    cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(SharedVec(out.clone()))));
+    load_segments(&mut cpu, &segs);
+    cpu.run(2_000_000).unwrap();
+    assert_eq!(*out.borrow(), b"0 1 2 3 4 5 7 9 1 3 5 9 10 20 30 50 ");
+}
