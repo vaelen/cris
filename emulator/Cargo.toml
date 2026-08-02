@@ -8,3 +8,7 @@ license = "MIT"
 cris_isa = { path = "../cris_isa" }
 cris_devices = { path = "../devices" }
 cris_ihex = { path = "../ihex" }
+
+[dev-dependencies]
+cris_as = { path = "../assembler" }
+cris_isa = { path = "../cris_isa" }
