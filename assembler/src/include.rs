@@ -7,10 +7,15 @@ use crate::lexer::{lex, Line};
 use crate::{parse_strings, split_first_word, AsmError};
 
 pub(crate) fn expand(source: &str, base: &Path) -> Result<Vec<Line>, AsmError> {
-    let mut next = 1;
     let mut stack: Vec<PathBuf> = Vec::new();
     let mut out = Vec::new();
-    expand_into(&lex(source), base, &mut stack, &mut next, &mut out)?;
+    let mut included = false;
+    expand_into(&lex(source), base, &mut stack, &mut out, &mut included)?;
+    if included {
+        for (i, l) in out.iter_mut().enumerate() {
+            l.number = i + 1;
+        }
+    }
     Ok(out)
 }
 
@@ -18,47 +23,46 @@ fn expand_into(
     lines: &[Line],
     base: &Path,
     stack: &mut Vec<PathBuf>,
-    next: &mut usize,
     out: &mut Vec<Line>,
+    included: &mut bool,
 ) -> Result<(), AsmError> {
     for ln in lines {
         let (directive, rest) = split_first_word(&ln.text);
         if directive != ".include" {
-            let number = *next;
-            *next += 1;
-            out.push(Line { number, text: ln.text.clone() });
+            out.push(ln.clone());
             continue;
         }
-        let number = *next;
-        let paths = parse_strings(rest, number)?;
+        *included = true;
+        let paths = parse_strings(rest, ln.number)?;
         if paths.len() != 1 {
             return Err(AsmError {
-                line: number,
+                line: ln.number,
                 message: ".include expects exactly one file".into(),
             });
         }
         let rel = String::from_utf8(paths[0].clone()).map_err(|_| AsmError {
-            line: number,
+            line: ln.number,
             message: "include path is not valid UTF-8".into(),
         })?;
         let full = base.join(&rel).canonicalize().map_err(|e| AsmError {
-            line: number,
+            line: ln.number,
             message: format!("cannot include {rel}: {e}"),
         })?;
         if stack.contains(&full) {
             return Err(AsmError {
-                line: number,
+                line: ln.number,
                 message: format!("circular include of {}", full.display()),
             });
         }
         let text = std::fs::read_to_string(&full).map_err(|e| AsmError {
-            line: number,
+            line: ln.number,
             message: format!("cannot read {}: {e}", full.display()),
         })?;
         stack.push(full.clone());
         let parent = full.parent().unwrap_or_else(|| Path::new(""));
-        expand_into(&lex(&text), parent, stack, next, out)?;
+        let r = expand_into(&lex(&text), parent, stack, out, included);
         stack.pop();
+        r?;
     }
     Ok(())
 }
@@ -75,6 +79,14 @@ mod tests {
 
     fn write(dir: &Path, name: &str, text: &str) {
         std::fs::write(dir.join(name), text).unwrap();
+    }
+
+    #[test]
+    fn no_include_preserves_physical_line_numbers() {
+        let src = "# comment\n\nbad\n";
+        let out = expand(src, Path::new(".")).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].number, 3);
     }
 
     #[test]
@@ -105,6 +117,7 @@ mod tests {
     fn missing_file_errors_with_path() {
         let dir = tmpdir("missing");
         let err = expand(".include \"nope.s\"\n", &dir).unwrap_err();
+        assert_eq!(err.line, 1);
         assert!(err.message.contains("nope.s"));
     }
 
@@ -138,6 +151,7 @@ mod tests {
     fn include_multiple_files_errors() {
         let dir = tmpdir("multi");
         let err = expand(".include \"a.s\", \"b.s\"\n", &dir).unwrap_err();
+        assert_eq!(err.line, 1);
         assert!(err.message.contains("exactly one"));
     }
 }

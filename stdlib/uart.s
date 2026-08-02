@@ -6,7 +6,7 @@
 # with `.include "stdlib/uart.s"`. It has no .org; code and data sit wherever
 # the program places them.
 # Calling code must be within the assembler's signed 16-bit branch/call range
-# of these routines (about ±32 KB) — paste this file near the code that calls it.
+# of these routines (about ±32 KB) — place this file near the code that calls it.
 # putc/puts busy-wait forever if called before uart_init sets uart_base.
 #
 # Conventions (matching the monitor):
