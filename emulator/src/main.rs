@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use cris_devices::{Uart, UART_BASE, UART_IRQ, UART_SIZE};
+use cris_devices::{Rng, RNG_BASE, RNG_SIZE, Uart, UART_BASE, UART_IRQ, UART_SIZE};
 use cris_emu::{Cpu, Error};
 
 const DEFAULT_STEPS: u64 = 10_000_000;
@@ -35,6 +35,7 @@ fn main() -> ExitCode {
 
     let mut cpu = Cpu::new();
     cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(std::io::stdout())));
+    cpu.attach_device(RNG_BASE, RNG_SIZE, None, Rng::new());
     if let Err(e) = cpu.load_program(0, &bytes) {
         eprintln!("failed to load {path}: {e}");
         return ExitCode::FAILURE;
