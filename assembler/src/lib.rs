@@ -4,6 +4,7 @@
 pub mod expr;
 pub mod lexer;
 pub mod macro_expander;
+mod include;
 
 use std::collections::HashMap;
 
