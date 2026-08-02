@@ -15,5 +15,9 @@ dependencies = [
 ]
 
 [[package]]
+name = "cris_ihex"
+version = "0.1.0"
+
+[[package]]
 name = "cris_isa"
 version = "0.1.0"
