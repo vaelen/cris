@@ -1,3 +1,5 @@
 target/
 docs/superpowers/
 .worktrees/
+*.hex
+*.bin
