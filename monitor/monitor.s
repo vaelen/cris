@@ -5,7 +5,7 @@
 # Runs as the NetUART IRQ handler (vector 4) and serves line-oriented
 # commands over the network socket. On trap entry the hardware has pushed the
 # return IP at M[E+8] and SR at M[E+4], where E is the SP at entry. This
-# handler pushes x1..x13 below that, so saved x_k sits at M[E-4k].
+# handler pushes x1..x13 below that, so saved x_k sits at M[E-4(k-1)].
 
 .macro fail msg
   la x1, \msg

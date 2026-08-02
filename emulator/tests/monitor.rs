@@ -164,7 +164,14 @@ fn connect_clears_partial_line() {
         m.pump(1);
     }
     // Disconnect and reconnect; the connection-state change clears the buffer.
-    drop(m.client);
+    m.client.shutdown(std::net::Shutdown::Both).unwrap();
+    // Pump so the disconnect is detected (FIN read, conn = None, disconnect
+    // IRQ delivered) before reconnecting; otherwise the NetUART's accept()
+    // drops the new connection while the old one is still current, and the
+    // reconnect never reaches the monitor.
+    for _ in 0..20 {
+        m.pump(1);
+    }
     let new = TcpStream::connect(("127.0.0.1", m.port)).unwrap();
     new.set_nonblocking(true).unwrap();
     m.client = new;
@@ -180,6 +187,9 @@ fn connect_clears_partial_line() {
     while Instant::now() < deadline {
         m.pump(1);
         m.read_available();
+        if !m.out.is_empty() {
+            break;
+        }
     }
     assert!(
         m.out.is_empty(),
@@ -356,6 +366,9 @@ fn jump_resumes_at_address() {
     }
     assert!(halted, "machine did not halt after `j 100`");
     assert_eq!(m.cpu.regs[5], 0xDEAD);
+    // The handler must pop the 13 saved registers and `reti` before jumping;
+    // a jump from inside the handler would leave SP at 0x00FFFBC0.
+    assert_eq!(m.cpu.regs[15], 0x00FFFBFC);
 }
 
 #[test]
