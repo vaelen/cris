@@ -1,6 +1,8 @@
 // Copyright 2026 Andrew C. Young <andrew@vaelen.org>
 // SPDX-License-Identifier: MIT
 
+use std::collections::VecDeque;
+
 use cris_isa::Instruction;
 use cris_devices::{AccessSize, MmioDevice};
 
@@ -48,7 +50,7 @@ pub struct Cpu {
     pub regs: [u32; 16],
     pub ip: u32,
     pub mem: Vec<u8>,
-    pending_irq: Option<u8>,
+    pending_irqs: VecDeque<u8>,
     mmio: Vec<MmioSlot>,
 }
 
@@ -68,7 +70,7 @@ impl Default for Cpu {
             regs,
             ip: 0,
             mem: vec![0; MEM_SIZE],
-            pending_irq: None,
+            pending_irqs: VecDeque::new(),
             mmio: Vec::new(),
         }
     }
@@ -91,8 +93,15 @@ impl Cpu {
 
     pub fn run(&mut self, max_steps: u64) -> Result<(), Error> {
         for _ in 0..max_steps {
+            let mut raised = Vec::new();
+            for slot in &mut self.mmio {
+                if slot.device.irq_pending() && let Some(v) = slot.irq {
+                    raised.push(v);
+                }
+            }
+            self.pending_irqs.extend(raised);
             if self.regs[REG_SR as usize] & SR_I != 0
-                && let Some(v) = self.pending_irq.take()
+                && let Some(v) = self.pending_irqs.pop_front()
                 && !self.trap(v)?
             {
                 return Err(Error::UnhandledInterrupt { vector: v });
@@ -115,9 +124,7 @@ impl Cpu {
     }
 
     pub fn raise_irq(&mut self, vector: u8) {
-        if vector as usize * 4 < 1024 {
-            self.pending_irq = Some(vector);
-        }
+        self.pending_irqs.push_back(vector);
     }
 
     pub fn attach_device(
@@ -862,6 +869,33 @@ mod tests {
 
         assert_eq!(*out.borrow(), b"Z");
         assert_eq!(cpu.regs[3], 1); // TX ready, no RX
+    }
+
+    #[test]
+    fn uart_irq_delivers_to_handler() {
+        use cris_devices::{Uart, UART_BASE};
+
+        let mut uart = Uart::new(Box::new(std::io::sink()));
+        uart.push_rx(b'Q');
+
+        let prog = assemble(&[
+            Instruction::Ei.encode(),          // 0x00
+            Instruction::Halt.encode(),        // 0x04
+        ]);
+        let handler = assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xF000 }.encode(), // 0x80
+            Instruction::Lbu { rd: 3, rs1: 1, imm: 0 }.encode(), // x3 = UART_DATA (byte-only register)
+            Instruction::Reti.encode(),
+        ]);
+
+        let mut cpu = Cpu::new();
+        cpu.attach_device(UART_BASE, 8, Some(3), uart);
+        cpu.load_program(0, &prog).unwrap();
+        cpu.load_program(0x80, &handler).unwrap();
+        set_ivt(&mut cpu, 3, 0x80);
+
+        cpu.run(20).unwrap();
+        assert_eq!(cpu.regs[3], b'Q' as u32);
     }
 
     #[test]
