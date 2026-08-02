@@ -263,4 +263,67 @@ Example:
       la x1, 0x100
       store_at x1, 42
       halt
+
+## Limits and Errors
+
+- Program addresses are capped at 16 MB (`0x0100_0000`, the top of RAM).
+  `.org` past the cap, or an address that overflows it, is an error.
+- Immediate fields are 16 bits: `li`/`lui` mask to 16 bits; all other
+  immediates, memory offsets, and branch offsets are range-checked to
+  `-32768..=32767`.
+- Assembly errors report the source line and a message in the form
+  `line: message` (the CLI prefixes the input file name). Common errors:
+  unknown instruction or directive, unknown symbol, duplicate label,
+  duplicate constant, out-of-range immediate/branch, `.org` moved
+  backwards, image past end of RAM, macro argument-count mismatch.
+
+## Appendix: Complete Examples
+
+### Hello over the UART
+
+This program writes the bytes of a message to the UART at `0xF0000000`
+(byte access only). Assembled and run, it prints `Hi`:
+
+```asm
+main: la x1, msg
+      la x3, 0xF0000000
+      li x4, 1
+loop: lbu x2, [x1 + 0]
+      beq x2, x0, done
+      sb [x3], x2
+      add x1, x1, x4
+      jmp loop
+done: halt
+msg:  .byte 'H', 'i', 0
+```
+
+### A Branch Loop
+
+```asm
+      li x1, 3
+      li x2, 1
+loop: sub x1, x1, x2
+      bne x1, x0, loop
+done: halt
+```
+
+### Exception Vector Table
+
+`int` and CPU exceptions dispatch through a table at the top of memory
+(`IVT_BASE = 0x00FFFC00`); each of the 256 entries is a handler address.
+This places an interrupt handler at address `0x80` and installs it at
+vector 3 (the UART's interrupt vector):
+
+```asm
+.org 0
+      ei
+loop: jmp loop
+
+.org 0x80
+      la x1, 0xF0000000
+      lb x3, [x1 + 0]
+      reti
+
+.org 0xFFFC00
+.word 0, 0, 0, 0x80
 ```
