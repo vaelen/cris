@@ -1,0 +1,740 @@
+// Copyright 2026 Andrew C. Young <andrew@vaelen.org>
+// SPDX-License-Identifier: MIT
+
+use cris_isa::Instruction;
+
+pub const MEM_SIZE: usize = 16 * 1024 * 1024;
+pub const IVT_BASE: usize = MEM_SIZE - 1024;
+pub const REG_SR: u8 = 14;
+pub const REG_SP: u8 = 15;
+
+const SR_Z: u32 = 1 << 0;
+const SR_N: u32 = 1 << 1;
+const SR_I: u32 = 1 << 2;
+const SR_C: u32 = 1 << 3;
+
+const EXC_DIV: u8 = 0;
+const EXC_INVALID: u8 = 1;
+const EXC_OOB: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    UnknownInstruction { word: u32, ip: u32 },
+    OutOfBounds { address: u32 },
+    DivisionByZero,
+    UnhandledInterrupt { vector: u8 },
+    StepLimit,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::UnknownInstruction { word, ip } => {
+                write!(f, "unknown instruction 0x{word:08x} at 0x{ip:08x}")
+            }
+            Error::OutOfBounds { address } => write!(f, "memory access out of bounds at 0x{address:08x}"),
+            Error::DivisionByZero => write!(f, "division by zero"),
+            Error::UnhandledInterrupt { vector } => {
+                write!(f, "interrupt vector {vector} has no handler installed")
+            }
+            Error::StepLimit => write!(f, "step limit exceeded"),
+        }
+    }
+}
+
+pub struct Cpu {
+    pub regs: [u32; 16],
+    pub ip: u32,
+    pub mem: Vec<u8>,
+    pending_irq: Option<u8>,
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        let mut regs = [0u32; 16];
+        // x15 (SP) starts just below the IVT so the stack can never overwrite it.
+        regs[REG_SP as usize] = (IVT_BASE - 4) as u32;
+        Cpu {
+            regs,
+            ip: 0,
+            mem: vec![0; MEM_SIZE],
+            pending_irq: None,
+        }
+    }
+}
+
+impl Cpu {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn load_program(&mut self, addr: u32, data: &[u8]) -> Result<(), Error> {
+        let start = addr as usize;
+        let end = start.checked_add(data.len()).ok_or(Error::OutOfBounds { address: addr })?;
+        if end > MEM_SIZE {
+            return Err(Error::OutOfBounds { address: addr });
+        }
+        self.mem[start..end].copy_from_slice(data);
+        Ok(())
+    }
+
+    pub fn run(&mut self, max_steps: u64) -> Result<(), Error> {
+        for _ in 0..max_steps {
+            if self.regs[REG_SR as usize] & SR_I != 0
+                && let Some(v) = self.pending_irq.take()
+                && !self.trap(v)?
+            {
+                return Err(Error::UnhandledInterrupt { vector: v });
+            }
+            let word = self.read(self.ip, 4)?;
+            let pc = self.ip;
+            self.ip = pc.wrapping_add(4);
+            let Some(inst) = Instruction::decode(word) else {
+                if !self.trap(EXC_INVALID)? {
+                    return Err(Error::UnknownInstruction { word, ip: pc });
+                }
+                continue;
+            };
+            if let Instruction::Halt = inst {
+                return Ok(());
+            }
+            self.exec(inst, pc)?;
+        }
+        Err(Error::StepLimit)
+    }
+
+    pub fn raise_irq(&mut self, vector: u8) {
+        if vector as usize * 4 < 1024 {
+            self.pending_irq = Some(vector);
+        }
+    }
+
+    fn trap(&mut self, vector: u8) -> Result<bool, Error> {
+        let entry = (IVT_BASE as u32).wrapping_add(4 * vector as u32);
+        let handler = self.read(entry, 4)?;
+        if handler == 0 {
+            return Ok(false);
+        }
+        let sp = self.reg(REG_SP);
+        self.write(sp, 4, self.ip)?;
+        self.set_reg(REG_SP, sp.wrapping_sub(4));
+        let sp = self.reg(REG_SP);
+        self.write(sp, 4, self.reg(REG_SR))?;
+        self.set_reg(REG_SP, sp.wrapping_sub(4));
+        self.regs[REG_SR as usize] &= !SR_I;
+        self.ip = handler;
+        Ok(true)
+    }
+
+    // An out-of-bounds access traps to the OOB exception vector if a handler is
+    // installed; otherwise it becomes a hard error.
+    fn fault_oob(&mut self, address: u32) -> Result<(), Error> {
+        if !self.trap(EXC_OOB)? {
+            return Err(Error::OutOfBounds { address });
+        }
+        Ok(())
+    }
+
+    fn exec(&mut self, inst: Instruction, pc: u32) -> Result<(), Error> {
+        match inst {
+            Instruction::Halt => unreachable!("handled in run"),
+            Instruction::Add { rd, rs1, rs2 } => {
+                let sum = (self.reg(rs1) as u64) + (self.reg(rs2) as u64);
+                let r = sum as u32;
+                self.set_reg(rd, r);
+                self.set_flags(r, (sum >> 32) as u32);
+            }
+            Instruction::Sub { rd, rs1, rs2 } => {
+                let (a, b) = (self.reg(rs1), self.reg(rs2));
+                self.set_reg(rd, a.wrapping_sub(b));
+                self.set_flags(a.wrapping_sub(b), (a < b) as u32);
+            }
+            Instruction::Mul { rd, rs1, rs2 } => {
+                let r = self.reg(rs1).wrapping_mul(self.reg(rs2));
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Div { rd, rs1, rs2 } => {
+                let divisor = self.reg(rs2);
+                if divisor == 0 {
+                    if !self.trap(EXC_DIV)? {
+                        return Err(Error::DivisionByZero);
+                    }
+                } else {
+                    let r = self.reg(rs1) / divisor;
+                    self.set_reg(rd, r);
+                    self.set_flags(r, 0);
+                }
+            }
+            Instruction::Rem { rd, rs1, rs2 } => {
+                let divisor = self.reg(rs2);
+                if divisor == 0 {
+                    if !self.trap(EXC_DIV)? {
+                        return Err(Error::DivisionByZero);
+                    }
+                } else {
+                    let r = self.reg(rs1) % divisor;
+                    self.set_reg(rd, r);
+                    self.set_flags(r, 0);
+                }
+            }
+            Instruction::And { rd, rs1, rs2 } => {
+                let r = self.reg(rs1) & self.reg(rs2);
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Or { rd, rs1, rs2 } => {
+                let r = self.reg(rs1) | self.reg(rs2);
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Xor { rd, rs1, rs2 } => {
+                let r = self.reg(rs1) ^ self.reg(rs2);
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Adc { rd, rs1, rs2 } => {
+                let cin = (self.regs[REG_SR as usize] & SR_C) != 0;
+                let sum = (self.reg(rs1) as u64) + (self.reg(rs2) as u64) + cin as u64;
+                let r = sum as u32;
+                self.set_reg(rd, r);
+                self.set_flags(r, (sum >> 32) as u32);
+            }
+            Instruction::Sbc { rd, rs1, rs2 } => {
+                let bin = (self.regs[REG_SR as usize] & SR_C) != 0;
+                let a = self.reg(rs1) as u64;
+                let b = (self.reg(rs2) as u64) + bin as u64;
+                let r = a.wrapping_sub(b) as u32;
+                self.set_reg(rd, r);
+                self.set_flags(r, (a < b) as u32);
+            }
+            Instruction::Ret { rs1 } => {
+                self.ip = self.reg(rs1);
+            }
+            Instruction::Reti => {
+                let sp = self.reg(REG_SP).wrapping_add(4);
+                self.set_reg(REG_SP, sp);
+                let sr = self.read(sp, 4)?;
+                let sp = sp.wrapping_add(4);
+                self.set_reg(REG_SP, sp);
+                let pc = self.read(sp, 4)?;
+                self.regs[REG_SR as usize] = sr;
+                self.ip = pc;
+            }
+            Instruction::Ei => {
+                self.regs[REG_SR as usize] |= SR_I;
+            }
+            Instruction::Di => {
+                self.regs[REG_SR as usize] &= !SR_I;
+            }
+            Instruction::Int { imm } => {
+                let v = (imm as u32 & 0xFF) as u8;
+                if !self.trap(v)? {
+                    return Err(Error::UnhandledInterrupt { vector: v });
+                }
+            }
+            Instruction::Sll { rd, rs1, imm } => {
+                let r = self.reg(rs1).wrapping_shl((imm as u32) & 31);
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Srl { rd, rs1, imm } => {
+                let r = self.reg(rs1).wrapping_shr((imm as u32) & 31);
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Sra { rd, rs1, imm } => {
+                let r = (self.reg(rs1) as i32).wrapping_shr((imm as u32) & 31) as u32;
+                self.set_reg(rd, r);
+                self.set_flags(r, 0);
+            }
+            Instruction::Li { rd, imm } => {
+                self.set_reg(rd, (imm as u16) as u32);
+            }
+            Instruction::Lui { rd, imm } => {
+                self.set_reg(rd, ((imm as u32) & 0xFFFF) << 16);
+            }
+            Instruction::Lb { rd, rs1, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                let Ok(v) = self.read(addr, 1) else {
+                    return self.fault_oob(addr);
+                };
+                self.set_reg(rd, v as u8 as i8 as i32 as u32);
+            }
+            Instruction::Lh { rd, rs1, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                let Ok(v) = self.read(addr, 2) else {
+                    return self.fault_oob(addr);
+                };
+                self.set_reg(rd, v as u16 as i16 as i32 as u32);
+            }
+            Instruction::Lw { rd, rs1, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                let Ok(v) = self.read(addr, 4) else {
+                    return self.fault_oob(addr);
+                };
+                self.set_reg(rd, v);
+            }
+            Instruction::Lbu { rd, rs1, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                let Ok(v) = self.read(addr, 1) else {
+                    return self.fault_oob(addr);
+                };
+                self.set_reg(rd, v);
+            }
+            Instruction::Lhu { rd, rs1, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                let Ok(v) = self.read(addr, 2) else {
+                    return self.fault_oob(addr);
+                };
+                self.set_reg(rd, v);
+            }
+            Instruction::Push { rd } => {
+                let sp = self.reg(REG_SP);
+                if self.write(sp, 4, self.reg(rd)).is_err() {
+                    return self.fault_oob(sp);
+                }
+                self.set_reg(REG_SP, sp.wrapping_sub(4));
+            }
+            Instruction::Pop { rd } => {
+                let sp = self.reg(REG_SP).wrapping_add(4);
+                self.set_reg(REG_SP, sp);
+                let Ok(v) = self.read(sp, 4) else {
+                    return self.fault_oob(sp);
+                };
+                self.set_reg(rd, v);
+            }
+            Instruction::Call { rd, imm } => {
+                self.set_reg(rd, pc.wrapping_add(4));
+                self.ip = pc.wrapping_add(imm as u32);
+            }
+            Instruction::Sb { rs1, rs2, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                if self.write(addr, 1, self.reg(rs2)).is_err() {
+                    return self.fault_oob(addr);
+                }
+            }
+            Instruction::Sh { rs1, rs2, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                if self.write(addr, 2, self.reg(rs2)).is_err() {
+                    return self.fault_oob(addr);
+                }
+            }
+            Instruction::Sw { rs1, rs2, imm } => {
+                let addr = self.reg(rs1).wrapping_add(imm as u32);
+                if self.write(addr, 4, self.reg(rs2)).is_err() {
+                    return self.fault_oob(addr);
+                }
+            }
+            Instruction::Beq { rs1, rs2, imm } => {
+                if self.reg(rs1) == self.reg(rs2) {
+                    self.ip = pc.wrapping_add(imm as u32);
+                }
+            }
+            Instruction::Bne { rs1, rs2, imm } => {
+                if self.reg(rs1) != self.reg(rs2) {
+                    self.ip = pc.wrapping_add(imm as u32);
+                }
+            }
+            Instruction::Bgt { rs1, rs2, imm } => {
+                if (self.reg(rs1) as i32) > (self.reg(rs2) as i32) {
+                    self.ip = pc.wrapping_add(imm as u32);
+                }
+            }
+            Instruction::Blt { rs1, rs2, imm } => {
+                if (self.reg(rs1) as i32) < (self.reg(rs2) as i32) {
+                    self.ip = pc.wrapping_add(imm as u32);
+                }
+            }
+            Instruction::Jmp { imm } => {
+                self.ip = pc.wrapping_add(imm as u32);
+            }
+        }
+        Ok(())
+    }
+
+    fn reg(&self, i: u8) -> u32 {
+        if i == 0 { 0 } else { self.regs[i as usize] }
+    }
+
+    fn set_reg(&mut self, i: u8, v: u32) {
+        if i != 0 {
+            self.regs[i as usize] = v;
+        }
+    }
+
+    // SR bits Z(0), N(1), C(3) reflect the last ALU result. Nothing branches on
+    // them; they're informational except that ADC/SBC read the C bit.
+    fn set_flags(&mut self, result: u32, carry: u32) {
+        let sr = self.regs[REG_SR as usize];
+        let z = if result == 0 { SR_Z } else { 0 };
+        let n = if (result as i32) < 0 { SR_N } else { 0 };
+        let c = if carry != 0 { SR_C } else { 0 };
+        self.regs[REG_SR as usize] = (sr & !(SR_Z | SR_N | SR_C)) | z | n | c;
+    }
+
+    fn read(&self, addr: u32, n: usize) -> Result<u32, Error> {
+        let start = addr as usize;
+        if n > MEM_SIZE || start > MEM_SIZE - n {
+            return Err(Error::OutOfBounds { address: addr });
+        }
+        let mut v = 0u32;
+        for i in 0..n {
+            v |= (self.mem[start + i] as u32) << (8 * i);
+        }
+        Ok(v)
+    }
+
+    fn write(&mut self, addr: u32, n: usize, v: u32) -> Result<(), Error> {
+        let start = addr as usize;
+        if n > MEM_SIZE || start > MEM_SIZE - n {
+            return Err(Error::OutOfBounds { address: addr });
+        }
+        for i in 0..n {
+            self.mem[start + i] = (v >> (8 * i)) as u8;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assemble(words: &[u32]) -> Vec<u8> {
+        let mut buf = vec![0u8; 4 * words.len()];
+        for (i, w) in words.iter().enumerate() {
+            buf[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        buf
+    }
+
+    fn set_ivt(cpu: &mut Cpu, vector: u8, handler: u32) {
+        let addr = IVT_BASE + 4 * vector as usize;
+        cpu.mem[addr..addr + 4].copy_from_slice(&handler.to_le_bytes());
+    }
+
+    #[test]
+    fn add_two_memory_constants() {
+        let mut prog = vec![0u8; 0x34];
+        prog[..16].copy_from_slice(&assemble(&[
+            Instruction::Lw { rd: 1, rs1: 0, imm: 0x28 }.encode(),
+            Instruction::Lw { rd: 2, rs1: 0, imm: 0x2c }.encode(),
+            Instruction::Add { rd: 3, rs1: 1, rs2: 2 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x30 }.encode(),
+        ]));
+        prog[0x28..0x2c].copy_from_slice(&10u32.to_le_bytes());
+        prog[0x2c..0x30].copy_from_slice(&32u32.to_le_bytes());
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.regs[3], 42);
+        assert_eq!(cpu.read(0x30, 4).unwrap(), 42);
+    }
+
+    // Sum 0..N with a branch loop (tests forward and backward branch offsets).
+    #[test]
+    fn branch_loop_sums_to_n_minus_one() {
+        let mut prog = vec![0u8; 0x3c];
+        prog[..36].copy_from_slice(&assemble(&[
+            Instruction::Lw { rd: 1, rs1: 0, imm: 0x30 }.encode(), // x1 = N
+            Instruction::Lw { rd: 5, rs1: 0, imm: 0x34 }.encode(), // x5 = 1
+            Instruction::Xor { rd: 2, rs1: 2, rs2: 2 }.encode(),   // x2 = 0
+            Instruction::Xor { rd: 3, rs1: 3, rs2: 3 }.encode(),   // x3 = sum
+            Instruction::Beq { rs1: 2, rs2: 1, imm: 16 }.encode(), // 0x10: loop
+            Instruction::Add { rd: 3, rs1: 3, rs2: 2 }.encode(),   // 0x14
+            Instruction::Add { rd: 2, rs1: 2, rs2: 5 }.encode(),   // 0x18
+            Instruction::Bne { rs1: 2, rs2: 1, imm: -12 }.encode(),// 0x1c
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x38 }.encode(),// 0x20: done
+        ]));
+        prog[0x30..0x34].copy_from_slice(&5u32.to_le_bytes());
+        prog[0x34..0x38].copy_from_slice(&1u32.to_le_bytes());
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x38, 4).unwrap(), 10);
+    }
+
+    #[test]
+    fn call_and_ret() {
+        let mut prog = vec![0u8; 0x38];
+        prog[..24].copy_from_slice(&assemble(&[
+            Instruction::Lw { rd: 1, rs1: 0, imm: 0x30 }.encode(), // 0x00
+            Instruction::Call { rd: 9, imm: 12 }.encode(),         // 0x04 -> 0x10, x9 = 0x08
+            Instruction::Sw { rs1: 0, rs2: 10, imm: 0x34 }.encode(), // 0x08
+            0,                                                     // 0x0c halt
+            Instruction::Add { rd: 10, rs1: 1, rs2: 1 }.encode(),  // 0x10: sub
+            Instruction::Ret { rs1: 9 }.encode(),                  // 0x14 -> 0x08
+        ]));
+        prog[0x30..0x34].copy_from_slice(&7u32.to_le_bytes());
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x34, 4).unwrap(), 14);
+    }
+
+    #[test]
+    fn push_and_pop_use_sp() {
+        let mut prog = vec![0u8; 0x38];
+        prog[..0x14].copy_from_slice(&assemble(&[
+            Instruction::Lw { rd: 1, rs1: 0, imm: 0x30 }.encode(),
+            Instruction::Push { rd: 1 }.encode(),
+            Instruction::Xor { rd: 1, rs1: 1, rs2: 1 }.encode(),
+            Instruction::Pop { rd: 2 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 2, imm: 0x34 }.encode(),
+        ]));
+        prog[0x30..0x34].copy_from_slice(&5u32.to_le_bytes());
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x34, 4).unwrap(), 5);
+        assert_eq!(cpu.regs[REG_SP as usize], (IVT_BASE - 4) as u32);
+    }
+
+    #[test]
+    fn li_and_lui_build_constants() {
+        let mut prog = vec![0u8; 0x14c];
+        prog[..0x1c].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 1, imm: 0x7fff }.encode(),
+            Instruction::Li { rd: 2, imm: 0xffff }.encode(),
+            Instruction::Lui { rd: 3, imm: 0x8000 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 1, imm: 0x140 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 2, imm: 0x144 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x148 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x140, 4).unwrap(), 0x0000_7fff);
+        assert_eq!(cpu.read(0x144, 4).unwrap(), 0x0000_ffff);
+        assert_eq!(cpu.read(0x148, 4).unwrap(), 0x8000_0000);
+    }
+
+    #[test]
+    fn unsigned_loads_dont_sign_extend() {
+        let mut prog = vec![0u8; 0x158];
+        prog[..0x24].copy_from_slice(&assemble(&[
+            Instruction::Lb { rd: 1, rs1: 0, imm: 0x140 }.encode(),
+            Instruction::Lbu { rd: 2, rs1: 0, imm: 0x140 }.encode(),
+            Instruction::Lh { rd: 3, rs1: 0, imm: 0x144 }.encode(),
+            Instruction::Lhu { rd: 4, rs1: 0, imm: 0x144 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 1, imm: 0x148 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 2, imm: 0x14c }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x150 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 4, imm: 0x154 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        prog[0x140] = 0x80;
+        prog[0x144..0x146].copy_from_slice(&0x8000u16.to_le_bytes());
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x148, 4).unwrap(), 0xffff_ff80);
+        assert_eq!(cpu.read(0x14c, 4).unwrap(), 0x0000_0080);
+        assert_eq!(cpu.read(0x150, 4).unwrap(), 0xffff_8000);
+        assert_eq!(cpu.read(0x154, 4).unwrap(), 0x0000_8000);
+    }
+
+    #[test]
+    fn jmp_branches_unconditionally() {
+        let mut prog = vec![0u8; 0x144];
+        prog[..0x18].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 1, imm: 1 }.encode(),
+            Instruction::Jmp { imm: 8 }.encode(),        // 0x04 -> 0x0c
+            Instruction::Li { rd: 2, imm: 99 }.encode(), // 0x08 skipped
+            Instruction::Li { rd: 2, imm: 5 }.encode(),  // 0x0c
+            Instruction::Sw { rs1: 0, rs2: 2, imm: 0x140 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.regs[2], 5);
+    }
+
+    #[test]
+    fn rem_computes_remainder() {
+        let mut prog = vec![0u8; 0x148];
+        prog[..0x1c].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 1, imm: 17 }.encode(),
+            Instruction::Li { rd: 2, imm: 5 }.encode(),
+            Instruction::Div { rd: 3, rs1: 1, rs2: 2 }.encode(),
+            Instruction::Rem { rd: 4, rs1: 1, rs2: 2 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x140 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 4, imm: 0x144 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x140, 4).unwrap(), 3);
+        assert_eq!(cpu.read(0x144, 4).unwrap(), 2);
+    }
+
+    #[test]
+    fn adc_sbc_chain_carry() {
+        let mut prog = vec![0u8; 0x150];
+        prog[..0x38].copy_from_slice(&assemble(&[
+            Instruction::Lui { rd: 1, imm: 0xffff }.encode(), // x1 = 0xffff0000
+            Instruction::Li { rd: 2, imm: 0xffff }.encode(),  // x2 = 0x0000ffff
+            Instruction::Or { rd: 1, rs1: 1, rs2: 2 }.encode(), // x1 = 0xffffffff
+            Instruction::Li { rd: 2, imm: 1 }.encode(),       // x2 = 1
+            Instruction::Add { rd: 3, rs1: 1, rs2: 2 }.encode(), // x3 = 0, C = 1
+            Instruction::Adc { rd: 4, rs1: 1, rs2: 2 }.encode(), // x4 = 1, C = 1
+            Instruction::Li { rd: 6, imm: 0 }.encode(),       // x6 = 0
+            Instruction::Sub { rd: 5, rs1: 6, rs2: 2 }.encode(), // x5 = 0xffffffff, C = 1
+            Instruction::Sbc { rd: 7, rs1: 6, rs2: 2 }.encode(), // x7 = 0xfffffffe
+            Instruction::Sw { rs1: 0, rs2: 3, imm: 0x140 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 4, imm: 0x144 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 5, imm: 0x148 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 7, imm: 0x14c }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x140, 4).unwrap(), 0x0000_0000);
+        assert_eq!(cpu.read(0x144, 4).unwrap(), 0x0000_0001);
+        assert_eq!(cpu.read(0x148, 4).unwrap(), 0xffff_ffff);
+        assert_eq!(cpu.read(0x14c, 4).unwrap(), 0xffff_fffe);
+    }
+
+    #[test]
+    fn int_traps_to_handler_and_reti_resumes() {
+        let mut prog = vec![0u8; 0x124];
+        prog[..0x20].copy_from_slice(&assemble(&[
+            // install handler for vector 5 at 0x100 (IVT entry 0x00fffc14)
+            Instruction::Lui { rd: 2, imm: 0x00ff }.encode(),
+            Instruction::Li { rd: 3, imm: 0xfc14 }.encode(),
+            Instruction::Or { rd: 2, rs1: 2, rs2: 3 }.encode(),
+            Instruction::Li { rd: 4, imm: 0x0100 }.encode(),
+            Instruction::Sw { rs1: 2, rs2: 4, imm: 0 }.encode(),
+            Instruction::Int { imm: 5 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 5, imm: 0x120 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        prog[0x100..0x108].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 5, imm: 42 }.encode(),
+            Instruction::Reti.encode(),
+        ]));
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x120, 4).unwrap(), 42);
+    }
+
+    #[test]
+    fn irq_delivered_when_enabled() {
+        let mut prog = vec![0u8; 0x110];
+        prog[..8].copy_from_slice(&assemble(&[
+            Instruction::Ei.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        prog[0x100..0x108].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 6, imm: 99 }.encode(),
+            Instruction::Reti.encode(),
+        ]));
+
+        let mut cpu = Cpu::new();
+        set_ivt(&mut cpu, 5, 0x100);
+        cpu.raise_irq(5);
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.regs[6], 99);
+    }
+
+    #[test]
+    fn irq_held_pending_until_enabled() {
+        let mut prog = vec![0u8; 8];
+        prog[..8].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 1, imm: 1 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+
+        let mut cpu = Cpu::new();
+        set_ivt(&mut cpu, 5, 0x100);
+        cpu.raise_irq(5);
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.regs[6], 0, "handler must not run while IE is clear");
+    }
+
+    #[test]
+    fn exception_traps_to_handler_when_installed() {
+        let mut prog = vec![0u8; 0x124];
+        prog[..0x28].copy_from_slice(&assemble(&[
+            // install handler for vector 0 (div by zero) at 0x100
+            Instruction::Lui { rd: 2, imm: 0x00ff }.encode(),
+            Instruction::Li { rd: 3, imm: 0xfc00 }.encode(),
+            Instruction::Or { rd: 2, rs1: 2, rs2: 3 }.encode(),
+            Instruction::Li { rd: 4, imm: 0x0100 }.encode(),
+            Instruction::Sw { rs1: 2, rs2: 4, imm: 0 }.encode(),
+            Instruction::Li { rd: 1, imm: 10 }.encode(),
+            Instruction::Li { rd: 5, imm: 0 }.encode(),
+            Instruction::Div { rd: 6, rs1: 1, rs2: 5 }.encode(),
+            Instruction::Sw { rs1: 0, rs2: 7, imm: 0x120 }.encode(),
+            Instruction::Halt.encode(),
+        ]));
+        prog[0x100..0x108].copy_from_slice(&assemble(&[
+            Instruction::Li { rd: 7, imm: 77 }.encode(),
+            Instruction::Reti.encode(),
+        ]));
+
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        cpu.run(1000).unwrap();
+
+        assert_eq!(cpu.read(0x120, 4).unwrap(), 77);
+    }
+
+    #[test]
+    fn division_by_zero_errors_without_handler() {
+        let prog = assemble(&[Instruction::Div { rd: 3, rs1: 1, rs2: 2 }.encode()]);
+        let mut cpu = Cpu::new();
+        cpu.regs[1] = 10;
+        cpu.load_program(0, &prog).unwrap();
+        assert_eq!(cpu.run(100), Err(Error::DivisionByZero));
+    }
+
+    #[test]
+    fn unknown_instruction_errors_without_handler() {
+        let prog = assemble(&[0xFFFF_FFFF]);
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        assert!(matches!(cpu.run(100), Err(Error::UnknownInstruction { .. })));
+    }
+
+    #[test]
+    fn out_of_bounds_store_errors_without_handler() {
+        let prog = assemble(&[Instruction::Sw { rs1: 0, rs2: 3, imm: -1 }.encode()]);
+        let mut cpu = Cpu::new();
+        cpu.load_program(0, &prog).unwrap();
+        assert!(matches!(cpu.run(100), Err(Error::OutOfBounds { .. })));
+    }
+
+    #[test]
+    fn zero_word_halts() {
+        let mut cpu = Cpu::new();
+        cpu.run(10).unwrap();
+        assert_eq!(cpu.ip, 4);
+    }
+}

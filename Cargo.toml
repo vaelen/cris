@@ -1,0 +1,3 @@
+[workspace]
+members = ["cris_isa", "emulator"]
+resolver = "2"
