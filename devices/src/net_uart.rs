@@ -85,6 +85,7 @@ impl NetUart {
             match conn.read(&mut buf) {
                 Ok(0) => {
                     self.conn = None;
+                    self.tx.clear();
                     self.pending_irq = true;
                     break;
                 }
@@ -95,6 +96,7 @@ impl NetUart {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(_) => {
                     self.conn = None;
+                    self.tx.clear();
                     self.pending_irq = true;
                     break;
                 }
@@ -210,6 +212,38 @@ mod tests {
         pump(&mut net);
         assert_eq!(net.read(NET_UART_STATUS, AccessSize::Word) & 4, 0);
         assert!(net.irq_pending());
+    }
+
+    #[test]
+    fn disconnect_drains_tx_before_later_client() {
+        let mut net = NetUart::bind(0).unwrap();
+        let client = TcpStream::connect(("127.0.0.1", net.port())).unwrap();
+        pump(&mut net);
+        net.write(NET_UART_DATA, AccessSize::Byte, b'X' as u32);
+        drop(client);
+        pump(&mut net);
+        let mut client2 = TcpStream::connect(("127.0.0.1", net.port())).unwrap();
+        client2.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        pump(&mut net);
+        let mut buf = [0u8; 1];
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let leaked = loop {
+            match client2.read(&mut buf) {
+                Ok(0) => break false,
+                Ok(_) => break true,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    if Instant::now() > deadline {
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break false,
+            }
+        };
+        assert!(!leaked, "stale TX bytes must not be delivered to a later client");
     }
 
     #[test]
