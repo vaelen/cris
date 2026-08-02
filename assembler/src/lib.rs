@@ -37,6 +37,94 @@ pub(crate) fn split_csv(text: &str) -> Vec<&str> {
         .collect()
 }
 
+pub(crate) fn parse_strings(text: &str, line: usize) -> Result<Vec<Vec<u8>>, AsmError> {
+    let b = text.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+    while i < b.len() {
+        while i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b',') {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        if b[i] != b'"' {
+            return Err(AsmError {
+                line,
+                message: format!("expected a quoted string but got `{}`", &text[i..]),
+            });
+        }
+        i += 1;
+        let mut s = Vec::new();
+        while i < b.len() && b[i] != b'"' {
+            if b[i] == b'\\' {
+                i += 1;
+                let e = b.get(i).copied().ok_or_else(|| AsmError {
+                    line,
+                    message: "unterminated string".into(),
+                })?;
+                i += 1;
+                match e {
+                    b'a' => s.push(0x07),
+                    b'b' => s.push(0x08),
+                    b'f' => s.push(0x0C),
+                    b'n' => s.push(b'\n'),
+                    b'r' => s.push(b'\r'),
+                    b't' => s.push(b'\t'),
+                    b'v' => s.push(0x0B),
+                    b'\\' => s.push(b'\\'),
+                    b'\'' => s.push(b'\''),
+                    b'"' => s.push(b'"'),
+                    b'?' => s.push(b'?'),
+                    b'0' => s.push(0),
+                    b'x' => {
+                        let mut v: u32 = 0;
+                        let mut n = 0;
+                        while n < 2 {
+                            let Some(&h) = b.get(i) else { break };
+                            let Some(d) = (h as char).to_digit(16) else { break };
+                            v = v * 16 + d;
+                            i += 1;
+                            n += 1;
+                        }
+                        if n == 0 {
+                            return Err(AsmError {
+                                line,
+                                message: "expected hex digits after \\x".into(),
+                            });
+                        }
+                        s.push(v as u8);
+                    }
+                    _ => {
+                        return Err(AsmError {
+                            line,
+                            message: format!("unknown escape `\\{}`", e as char),
+                        })
+                    }
+                }
+            } else {
+                s.push(b[i]);
+                i += 1;
+            }
+        }
+        if i >= b.len() || b[i] != b'"' {
+            return Err(AsmError {
+                line,
+                message: "unterminated string".into(),
+            });
+        }
+        i += 1;
+        out.push(s);
+    }
+    if out.is_empty() {
+        return Err(AsmError {
+            line,
+            message: "expected a quoted string".into(),
+        });
+    }
+    Ok(out)
+}
+
 fn split_label(text: &str) -> (Option<String>, &str) {
     if let Some(idx) = text.find(':') {
         let prefix = &text[..idx];
@@ -733,5 +821,21 @@ done: halt
         assert_eq!(&img[0..4], &[1, 2, 3, 4]);
         assert_eq!(&img[4..0x10], &[0; 12]);
         assert_eq!(img[0x10], 9);
+    }
+
+    #[test]
+    fn parse_strings_decodes_escapes_and_commas() {
+        let s = parse_strings(r#""a\tb\x41\n""#, 1).unwrap();
+        assert_eq!(s, vec![b"a\tbA\n".to_vec()]);
+        let s = parse_strings(r#""x,y", "z""#, 1).unwrap();
+        assert_eq!(s, vec![b"x,y".to_vec(), b"z".to_vec()]);
+    }
+
+    #[test]
+    fn parse_strings_errors() {
+        assert!(parse_strings(r#""abc"#, 1).unwrap_err().message.contains("unterminated"));
+        assert!(parse_strings("", 1).unwrap_err().message.contains("quoted string"));
+        assert!(parse_strings(r#""a\q""#, 1).unwrap_err().message.contains("unknown escape"));
+        assert!(parse_strings(r#""a\x""#, 1).unwrap_err().message.contains("hex"));
     }
 }
