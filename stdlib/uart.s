@@ -9,11 +9,13 @@
 # Conventions (matching the monitor):
 #   first argument in x1
 #   x9 = link register: `call x9, routine`; callee returns with `ret x9`
-#   callees preserve x2..x13 (and save x13, since `la` clobbers it)
+#   callees preserve x2..x13 (and save x13, since `la` clobbers it).
+#   uart_init is the exception: it documents the registers it clobbers.
 
 # uart_init: x1 = UART base address, x2 = IRQ vector. Stores both and
 # installs uart_irq_handler at that vector. Does not enable interrupts.
-# Preserves x9..x13.
+# Clobbers x3, x4, x5, and x13 — the one routine that does not preserve
+# x2..x13; call it before your program has live state to keep.
 uart_init:
   push x9
   push x13
