@@ -15,22 +15,22 @@ reference for the ISA.
   `CALL`/`JMP` overwrite it. `HALT` (opcode `0x00`) stops execution.
 
 ## Registers
-| Register | Alias | Purpose |
-|----------|-------|---------|
-| `x0`     | —     | Hardwired zero; writes are ignored |
-| `x1`–`x13` | —  | General purpose |
-| `x14`    | `SR`  | Status Register |
-| `x15`    | `SP`  | Stack Pointer (grows down; default `0x00FFFBFC`) |
-| `IP`     | —     | Instruction pointer (implicit, not addressable) |
+| Register   | Alias   | Purpose                                          |
+| ---------- | ------- | ------------------------------------------------ |
+| `x0`       | —       | Hardwired zero; writes are ignored               |
+| `x1`–`x13` | —       | General purpose                                  |
+| `x14`      | `SR`    | Status Register                                  |
+| `x15`      | `SP`    | Stack Pointer (grows down; default `0x00FFFBFC`) |
+| `IP`       | —       | Instruction pointer (implicit, not addressable)  |
 
 ### Status Register (SR)
-| Bit | Name | Description |
-|-----|------|-------------|
-| 0   | `Z`   | Last ALU result was 0 |
-| 1   | `N`   | Last ALU result had the sign bit set |
-| 2   | `I`   | Interrupt Enable |
-| 3   | `C`   | Carry from ADD/SUB (see notes) |
-| 4   | `V`   | Reserved, never set |
+| Bit   | Name   | Description                          |
+| ----- | ------ | ------------------------------------ |
+| 0     | `Z`    | Last ALU result was 0                |
+| 1     | `N`    | Last ALU result had the sign bit set |
+| 2     | `I`    | Interrupt Enable                     |
+| 3     | `C`    | Carry from ADD/SUB (see notes)       |
+| 4     | `V`    | Reserved, never set                  |
 
 Note: `Z`, `N`, `C` are informational — no instruction branches on them. Only
 `ADC`/`SBC` read the `C` bit.
@@ -44,52 +44,52 @@ Instructions are 32 bits; the opcode is bits 31–27.
 - **S/B-type**: `[op:5][rs1:4][rs2:4][imm:16]`
 
 ## Opcode Map
-| Opcode | Format   | Mnemonic   |
-|--------|----------|------------|
-| 0x00   | R-type   | `HALT`     |
-| 0x01   | R-type   | ALU (see Funct table) |
-| 0x02   | R-type   | `RET`      |
-| 0x03   | R-type   | `RETI`     |
-| 0x04   | R-type   | `EI`       |
-| 0x05   | R-type   | `DI`       |
-| 0x06   | I-type   | `SLL`      |
-| 0x07   | I-type   | `SRL`      |
-| 0x08   | I-type   | `SRA`      |
-| 0x09   | I-type   | `LI`       |
-| 0x0A   | I-type   | `LUI`      |
-| 0x0B   | I-type   | `LB`       |
-| 0x0C   | I-type   | `LH`       |
-| 0x0D   | I-type   | `LW`       |
-| 0x0E   | I-type   | `LBU`      |
-| 0x0F   | I-type   | `LHU`      |
-| 0x10   | I-type   | `PUSH`     |
-| 0x11   | I-type   | `POP`      |
-| 0x12   | I-type   | `CALL`     |
-| 0x13   | I-type   | `INT`      |
-| 0x14   | S/B-type | `SB`      |
-| 0x15   | S/B-type | `SH`      |
-| 0x16   | S/B-type | `SW`      |
-| 0x17   | S/B-type | `BEQ`     |
-| 0x18   | S/B-type | `BNE`     |
-| 0x19   | S/B-type | `BGT`     |
-| 0x1A   | S/B-type | `BLT`     |
-| 0x1B   | S/B-type | `JMP`     |
-| 0x1C–0x1F | —    | reserved (decode fails) |
+| Opcode    | Format     | Mnemonic                |
+| --------- | ---------- | ----------------------- |
+| 0x00      | R-type     | `HALT`                  |
+| 0x01      | R-type     | ALU (see Funct table)   |
+| 0x02      | R-type     | `RET`                   |
+| 0x03      | R-type     | `RETI`                  |
+| 0x04      | R-type     | `EI`                    |
+| 0x05      | R-type     | `DI`                    |
+| 0x06      | I-type     | `SLL`                   |
+| 0x07      | I-type     | `SRL`                   |
+| 0x08      | I-type     | `SRA`                   |
+| 0x09      | I-type     | `LI`                    |
+| 0x0A      | I-type     | `LUI`                   |
+| 0x0B      | I-type     | `LB`                    |
+| 0x0C      | I-type     | `LH`                    |
+| 0x0D      | I-type     | `LW`                    |
+| 0x0E      | I-type     | `LBU`                   |
+| 0x0F      | I-type     | `LHU`                   |
+| 0x10      | I-type     | `PUSH`                  |
+| 0x11      | I-type     | `POP`                   |
+| 0x12      | I-type     | `CALL`                  |
+| 0x13      | I-type     | `INT`                   |
+| 0x14      | S/B-type   | `SB`                    |
+| 0x15      | S/B-type   | `SH`                    |
+| 0x16      | S/B-type   | `SW`                    |
+| 0x17      | S/B-type   | `BEQ`                   |
+| 0x18      | S/B-type   | `BNE`                   |
+| 0x19      | S/B-type   | `BGT`                   |
+| 0x1A      | S/B-type   | `BLT`                   |
+| 0x1B      | S/B-type   | `JMP`                   |
+| 0x1C–0x1F | —          | reserved (decode fails) |
 
 ## ALU Funct Codes (opcode 0x01)
-| Funct | Mnemonic | Semantics |
-|-------|----------|-----------|
-| 0     | `ADD`    | `rd = rs1 + rs2` |
-| 1     | `SUB`    | `rd = rs1 - rs2` |
-| 2     | `MUL`    | `rd = rs1 * rs2` (wrapping) |
-| 3     | `DIV`    | `rd = rs1 / rs2` (signed) |
-| 4     | `AND`    | `rd = rs1 & rs2` |
-| 5     | `OR`     | `rd = rs1 \| rs2` |
-| 6     | `XOR`    | `rd = rs1 ^ rs2` |
-| 7     | `REM`    | `rd = rs1 % rs2` (signed) |
-| 8     | `ADC`    | `rd = rs1 + rs2 + carry` |
-| 9     | `SBC`    | `rd = rs1 - rs2 - borrow` |
-| 10–15 | —        | reserved (decode fails) |
+| Funct   | Mnemonic   | Semantics                   |
+| ------- | ---------- | --------------------------- |
+| 0       | `ADD`      | `rd = rs1 + rs2`            |
+| 1       | `SUB`      | `rd = rs1 - rs2`            |
+| 2       | `MUL`      | `rd = rs1 * rs2` (wrapping) |
+| 3       | `DIV`      | `rd = rs1 / rs2` (signed)   |
+| 4       | `AND`      | `rd = rs1 & rs2`            |
+| 5       | `OR`       | `rd = rs1 \| rs2`           |
+| 6       | `XOR`      | `rd = rs1 ^ rs2`            |
+| 7       | `REM`      | `rd = rs1 % rs2` (signed)   |
+| 8       | `ADC`      | `rd = rs1 + rs2 + carry`    |
+| 9       | `SBC`      | `rd = rs1 - rs2 - borrow`   |
+| 10–15   | —          | reserved (decode fails)     |
 
 Flag updates: `ADD`/`ADC` set `C` when the 33-bit sum overflows; `SUB`/`SBC`
 set `C` on borrow (`rs1 < rs2 + borrow`). `DIV`/`REM` by zero trap to exception
@@ -98,53 +98,53 @@ vector 0. `MUL`, `AND`, `OR`, `XOR`, and the shifts clear `C`.
 ## Individual Instructions
 
 ### Shifts and Immediates
-| Mnemonic | Semantics |
-|----------|-----------|
-| `SLL rd, rs1, imm` | `rd = rs1 << (imm & 31)` |
-| `SRL rd, rs1, imm` | `rd = rs1 >> (imm & 31)` (logical) |
-| `SRA rd, rs1, imm` | `rd = rs1 >> (imm & 31)` (arithmetic) |
+| Mnemonic           | Semantics                                                  |
+| ------------------ | ---------------------------------------------------------- |
+| `SLL rd, rs1, imm` | `rd = rs1 << (imm & 31)`                                   |
+| `SRL rd, rs1, imm` | `rd = rs1 >> (imm & 31)` (logical)                         |
+| `SRA rd, rs1, imm` | `rd = rs1 >> (imm & 31)` (arithmetic)                      |
 | `LI rd, imm`       | `rd = zero_extend(imm)` (imm 16 bits, never sign-extended) |
-| `LUI rd, imm`      | `rd = (imm & 0xFFFF) << 16` |
+| `LUI rd, imm`      | `rd = (imm & 0xFFFF) << 16`                                |
 
 ### Memory Access
-| Mnemonic | Semantics |
-|----------|-----------|
-| `LB rd, [rs1 + imm]`  | load byte, sign-extend |
+| Mnemonic              | Semantics                  |
+| --------------------- | -------------------------- |
+| `LB rd, [rs1 + imm]`  | load byte, sign-extend     |
 | `LH rd, [rs1 + imm]`  | load halfword, sign-extend |
-| `LW rd, [rs1 + imm]`  | load word |
-| `LBU rd, [rs1 + imm]` | load byte, zero-extend |
+| `LW rd, [rs1 + imm]`  | load word                  |
+| `LBU rd, [rs1 + imm]` | load byte, zero-extend     |
 | `LHU rd, [rs1 + imm]` | load halfword, zero-extend |
-| `SB [rs1 + imm], rs2` | store low 8 bits |
-| `SH [rs1 + imm], rs2` | store low 16 bits |
-| `SW [rs1 + imm], rs2` | store word |
-| `PUSH rd`             | `M[SP] = rd; SP -= 4` |
-| `POP rd`              | `SP += 4; rd = M[SP]` |
+| `SB [rs1 + imm], rs2` | store low 8 bits           |
+| `SH [rs1 + imm], rs2` | store low 16 bits          |
+| `SW [rs1 + imm], rs2` | store word                 |
+| `PUSH rd`             | `M[SP] = rd; SP -= 4`      |
+| `POP rd`              | `SP += 4; rd = M[SP]`      |
 
 `PUSH`/`POP` form a full-descending stack (`SP` points at the last stored
 word). Out-of-bounds accesses trap to exception vector 2.
 
 ### Control Flow
-| Mnemonic | Semantics |
-|----------|-----------|
-| `RET rs1`       | `PC = rs1` |
-| `CALL rd, imm`  | `rd = PC + 4; PC = PC + imm` |
-| `BEQ rs1, rs2, imm` | `if rs1 == rs2: PC += imm` |
-| `BNE rs1, rs2, imm` | `if rs1 != rs2: PC += imm` |
+| Mnemonic            | Semantics                            |
+| ------------------- | ------------------------------------ |
+| `RET rs1`           | `PC = rs1`                           |
+| `CALL rd, imm`      | `rd = PC + 4; PC = PC + imm`         |
+| `BEQ rs1, rs2, imm` | `if rs1 == rs2: PC += imm`           |
+| `BNE rs1, rs2, imm` | `if rs1 != rs2: PC += imm`           |
 | `BGT rs1, rs2, imm` | `if rs1 > rs2` (signed): `PC += imm` |
 | `BLT rs1, rs2, imm` | `if rs1 < rs2` (signed): `PC += imm` |
-| `JMP imm`       | `PC = PC + imm` |
+| `JMP imm`           | `PC = PC + imm`                      |
 
 Branches and `CALL`/`JMP` compute the target relative to the instruction's own
 address (`PC + imm`), using the sign-extended immediate.
 
 ### System
-| Mnemonic | Semantics |
-|----------|-----------|
-| `HALT` | Stop execution; the machine reports success. |
-| `RETI` | `SP += 4; SR = M[SP]; SP += 4; PC = M[SP]` |
-| `EI`   | `SR.I = 1` |
-| `DI`   | `SR.I = 0` |
-| `INT imm` | Trap to vector `imm & 0xFF` |
+| Mnemonic   | Semantics                                    |
+| ---------- | -------------------------------------------- |
+| `HALT`     | Stop execution; the machine reports success. |
+| `RETI`     | `SP += 4; SR = M[SP]; SP += 4; PC = M[SP]`   |
+| `EI`       | `SR.I = 1`                                   |
+| `DI`       | `SR.I = 0`                                   |
+| `INT imm`  | Trap to vector `imm & 0xFF`                  |
 
 ## Interrupts and Exceptions
 
@@ -179,10 +179,10 @@ between the end of RAM and `MMIO_BASE`, or within the MMIO region with no
 device (or a device window that does not fully contain the access), trap to
 the out-of-bounds exception vector 2 (or error if unhandled).
 
-| Region  | Addresses                    |
-|---------|------------------------------|
-| RAM     | `0x00000000` – `0x00FFFFFF`  |
-| MMIO    | `0xF0000000` and above       |
+| Region    | Addresses                      |
+| --------- | ------------------------------ |
+| RAM       | `0x00000000` – `0x00FFFFFF`    |
+| MMIO      | `0xF0000000` and above         |
 
 Devices are attached with `Cpu::attach_device(base, size, irq, device)`.
 Adding a device: implement the `cris_devices::MmioDevice` trait (`read`,
@@ -214,5 +214,5 @@ so the interrupt is not re-delivered at every instruction boundary.
 
 The assembly language, the `cris_as` assembler, and the `cris_emu`
 emulator are documented in [assembler.md](assembler.md). See
-[instruction_set.md's ISA reference above](#instruction-formats) for the
-machine-level instruction encodings.
+[Instruction Formats](#instruction-formats) for the machine-level
+instruction encodings.
