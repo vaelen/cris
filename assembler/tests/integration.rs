@@ -114,3 +114,58 @@ msg:  .asciiz \"Hello\"
     cpu.run(1000).unwrap();
     assert_eq!(*out.borrow(), b"Hello!");
 }
+
+#[test]
+fn itoa_formats_values() {
+    let src = "\
+.org 0
+      la x1, 0xF0000000
+      li x2, 3
+      call x9, uart_init
+      li x1, 0
+      la x2, buf
+      call x9, itoa
+      la x1, buf
+      call x9, puts
+      li x1, '|'
+      call x9, putc
+      li x1, 12345
+      la x2, buf
+      call x9, itoa
+      la x1, buf
+      call x9, puts
+      li x1, '|'
+      call x9, putc
+      la x1, -42
+      la x2, buf
+      call x9, itoa
+      la x1, buf
+      call x9, puts
+      li x1, '|'
+      call x9, putc
+      la x1, 0x7FFFFFFF
+      la x2, buf
+      call x9, itoa
+      la x1, buf
+      call x9, puts
+      li x1, '|'
+      call x9, putc
+      la x1, 0x80000000
+      la x2, buf
+      call x9, itoa
+      la x1, buf
+      call x9, puts
+      halt
+.include \"stdlib/uart.s\"
+.include \"stdlib/itoa.s\"
+buf:  .space 16
+";
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let segs = assemble_with_base(src, &base).unwrap();
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut cpu = Cpu::new();
+    cpu.attach_device(UART_BASE, UART_SIZE, Some(UART_IRQ), Uart::new(Box::new(SharedVec(out.clone()))));
+    load_segments(&mut cpu, &segs);
+    cpu.run(2000).unwrap();
+    assert_eq!(*out.borrow(), b"0|12345|-42|2147483647|-2147483648");
+}
