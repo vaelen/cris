@@ -57,13 +57,24 @@ impl Machine {
 
     fn expect_prefix(&mut self, prefix: &[u8]) {
         let deadline = Instant::now() + Duration::from_secs(5);
+        let mut matched = false;
+        let mut idle = 0;
         loop {
+            let before = self.out.len();
             self.pump(1);
             self.read_available();
+            idle = if self.out.len() > before { 0 } else { idle + 1 };
             if self.out.starts_with(prefix) {
+                matched = true;
+            }
+            // The NetUART delivers TX to the socket in batches (once per 64
+            // CPU steps), so a matched message may still be partly in flight.
+            // Keep reading until delivery settles so no stale bytes leak into
+            // the next command's output.
+            if matched && idle >= 2 {
                 return;
             }
-            if self.out.len() > prefix.len() {
+            if self.out.len() > prefix.len() && !self.out.starts_with(prefix) {
                 panic!(
                     "output mismatch: want prefix {:?}, got {:?}",
                     String::from_utf8_lossy(prefix),
@@ -174,4 +185,66 @@ fn connect_clears_partial_line() {
         "expected no output, got {:?}",
         String::from_utf8_lossy(&m.out)
     );
+}
+
+#[test]
+fn dump_prints_exact_rows() {
+    let mut m = boot();
+    let known = [
+        0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99,
+        0xAA, 0xBB,
+    ];
+    m.cpu.load_program(0x100, &known).unwrap();
+    let header = format!(
+        "{}0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n",
+        " ".repeat(12)
+    );
+    let expected =
+        format!("{header}00000100: DE AD BE EF 00 11 22 33 44 55 66 77 88 99 AA BB\r\n");
+    m.command_exact("d 100 16\n", &expected);
+}
+
+#[test]
+fn dump_partial_last_row() {
+    let mut m = boot();
+    m.cpu
+        .load_program(0x110, &[0xAA, 0xBB, 0xCC, 0xDD, 0xEE])
+        .unwrap();
+    let header = format!(
+        "{}0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n",
+        " ".repeat(12)
+    );
+    let expected = format!("{header}00000110: AA BB CC DD EE\r\n");
+    m.command_exact("d 110 5\n", &expected);
+}
+
+#[test]
+fn dump_defaults_to_256_bytes() {
+    let mut m = boot();
+    // Load known data at a clean address; the dump default (no count given)
+    // must print 16 rows = 256 bytes.
+    let data: Vec<u8> = (0..256u32).map(|i| (i % 256) as u8).collect();
+    m.cpu.load_program(0x100000, &data).unwrap();
+    let mut expected = format!(
+        "{}0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n",
+        " ".repeat(12)
+    );
+    for row in 0..16u32 {
+        expected.push_str(&format!("001000{:02X}: ", row * 16));
+        for col in 0..16u32 {
+            expected.push_str(&format!("{:02X}", data[(row * 16 + col) as usize]));
+            if col < 15 {
+                expected.push(' ');
+            }
+        }
+        expected.push_str("\r\n");
+    }
+    m.command_exact("d 100000\n", &expected);
+}
+
+#[test]
+fn dump_out_of_range_errors() {
+    let mut m = boot();
+    m.command_prefix("d 1000000 16\n", "error:");
+    m.command_prefix("d 0 20000000\n", "error:");
 }

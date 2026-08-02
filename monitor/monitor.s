@@ -9,7 +9,7 @@
 
 .macro fail msg
   la x1, \msg
-  call perror
+  call x9, perror
   pop x9
   ret x9
 .endm
@@ -129,6 +129,8 @@ parse_line:
 pl_cmd:
   li x5, '?'
   beq x2, x5, pl_help
+  li x5, 'd'
+  beq x2, x5, pl_dump
 pl_usage_hint:
   la x1, msg_usage_hint
   call x9, puts
@@ -150,10 +152,12 @@ putc:
 
 # newline: print CRLF. Preserves x2..x13.
 newline:
+  push x9
   li x1, 13
   call x9, putc
   li x1, 10
   call x9, putc
+  pop x9
   ret x9
 
 # puts: print the NUL-terminated string at x1. Preserves x2..x13.
@@ -174,7 +178,263 @@ puts_done:
   pop x9
   ret x9
 
+# hex_nibble: print the low nibble of x1 as one hex digit. Preserves x2..x13.
+hex_nibble:
+  push x2
+  li x2, 0xF
+  and x1, x1, x2
+  li x2, 10
+  blt x1, x2, hn_digit
+  li x2, 55
+  add x1, x1, x2
+  pop x2
+  jmp putc
+hn_digit:
+  li x2, 48
+  add x1, x1, x2
+  pop x2
+  jmp putc
+
+# hex8: print x1 as two hex digits. Preserves x2..x13.
+hex8:
+  push x9
+  push x1
+  srl x1, x1, 4
+  call x9, hex_nibble
+  pop x1
+  call x9, hex_nibble
+  pop x9
+  ret x9
+
+# hex32: print x1 as eight hex digits. Preserves x2..x13.
+hex32:
+  push x9
+  push x1
+  srl x1, x1, 24
+  call x9, hex8
+  pop x1
+  push x1
+  srl x1, x1, 16
+  call x9, hex8
+  pop x1
+  push x1
+  srl x1, x1, 8
+  call x9, hex8
+  pop x1
+  call x9, hex8
+  pop x9
+  ret x9
+
+# parse_hex32: parse up to 8 hex digits at x1.
+#   In:  x1 = pointer
+#   Out: x2 = value, x1 = pointer just past the digits, x8 = 0 if ok else 1.
+parse_hex32:
+  push x9
+  li x2, 0
+  li x3, 0
+ph32_skip:
+  lbu x4, [x1 + 0]
+  li x5, ' '
+  beq x4, x5, ph32_adv
+  li x5, 9
+  beq x4, x5, ph32_adv
+  li x5, 13
+  beq x4, x5, ph32_adv
+  li x5, 10
+  beq x4, x5, ph32_adv
+  jmp ph32_digit
+ph32_adv:
+  li x5, 1
+  add x1, x1, x5
+  jmp ph32_skip
+ph32_digit:
+  lbu x4, [x1 + 0]
+  li x5, '0'
+  blt x4, x5, ph32_done
+  li x5, '9'
+  blt x5, x4, ph32_upper
+  li x5, '0'
+  sub x4, x4, x5
+  jmp ph32_accum
+ph32_upper:
+  li x5, 'A'
+  blt x4, x5, ph32_lower
+  li x5, 'F'
+  blt x5, x4, ph32_lower
+  li x5, 55
+  sub x4, x4, x5
+  jmp ph32_accum
+ph32_lower:
+  li x5, 'a'
+  blt x4, x5, ph32_done_fail
+  li x5, 'f'
+  blt x5, x4, ph32_done_fail
+  li x5, 87
+  sub x4, x4, x5
+ph32_accum:
+  li x5, 8
+  blt x3, x5, ph32_ok
+  jmp ph32_done_fail
+ph32_ok:
+  sll x2, x2, 4
+  or x2, x2, x4
+  li x5, 1
+  add x3, x3, x5
+  add x1, x1, x5
+  jmp ph32_digit
+ph32_done:
+  beq x3, x0, ph32_done_fail
+  li x8, 0
+  pop x9
+  ret x9
+ph32_done_fail:
+  li x8, 1
+  pop x9
+  ret x9
+
+# parse_decimal: parse decimal digits at x1. Same calling convention as
+# parse_hex32 (out: x2 = value, x8 = 0 if ok else 1).
+parse_decimal:
+  push x9
+  li x2, 0
+  li x3, 0
+pdc_skip:
+  lbu x4, [x1 + 0]
+  li x5, ' '
+  beq x4, x5, pdc_adv
+  li x5, 9
+  beq x4, x5, pdc_adv
+  jmp pdc_loop
+pdc_adv:
+  li x5, 1
+  add x1, x1, x5
+  jmp pdc_skip
+pdc_loop:
+  lbu x4, [x1 + 0]
+  li x5, '0'
+  blt x4, x5, pdc_done
+  li x5, '9'
+  blt x5, x4, pdc_done
+  li x5, '0'
+  sub x4, x4, x5
+  sll x6, x2, 1
+  sll x7, x2, 3
+  add x2, x6, x7
+  add x2, x2, x4
+  li x5, 1
+  add x3, x3, x5
+  add x1, x1, x5
+  jmp pdc_loop
+pdc_done:
+  beq x3, x0, pdc_none
+  li x8, 0
+  pop x9
+  ret x9
+pdc_none:
+  li x8, 1
+  pop x9
+  ret x9
+
+# perror: print "error: " + msg at x1 + CRLF. Preserves x2..x13.
+perror:
+  push x9
+  push x1
+  la x1, s_err
+  call x9, puts
+  pop x1
+  call x9, puts
+  call x9, newline
+  pop x9
+  ret x9
+
+# pl_dump: "d ADDR [COUNT]" - dump COUNT bytes (hex addr, decimal count,
+# default 256) from ADDR. RAM addresses only.
+pl_dump:
+  push x9
+  li x2, 2
+  add x1, x1, x2
+  call x9, parse_hex32
+  beq x8, x0, pd1_ok
+  fail s_badaddr
+pd1_ok:
+  la x5, dump_addr
+  sw [x5], x2
+  lbu x4, [x1 + 0]
+  li x5, ' '
+  beq x4, x5, pd1_count
+  li x5, 9
+  beq x4, x5, pd1_count
+  beq x4, x0, pd1_default
+  fail s_badcount
+pd1_default:
+  li x3, 256
+  jmp pd1_validate
+pd1_count:
+  call x9, parse_decimal
+  beq x8, x0, pd1_ok2
+  fail s_badcount
+pd1_ok2:
+  add x3, x2, x0
+pd1_validate:
+  la x5, dump_addr
+  lw x2, [x5]
+  lui x1, 0x0100
+  srl x5, x2, 31
+  bne x5, x0, pd1_oob
+  bgt x2, x1, pd1_oob
+  sub x4, x1, x2
+  srl x5, x3, 31
+  bne x5, x0, pd1_oob
+  bgt x3, x4, pd1_oob
+  la x1, hdr
+  call x9, puts
+pd1_row:
+  beq x3, x0, pd1_done
+  add x1, x2, x0
+  call x9, hex32
+  li x1, ':'
+  call x9, putc
+  li x1, ' '
+  call x9, putc
+  li x5, 16
+  blt x3, x5, pd1_short
+  li x4, 16
+  jmp pd1_cols
+pd1_short:
+  add x4, x3, x0
+pd1_cols:
+  li x6, 0
+pd1_col:
+  beq x6, x4, pd1_row_end
+  add x7, x2, x6
+  lbu x1, [x7 + 0]
+  call x9, hex8
+  li x5, 1
+  add x8, x6, x5
+  beq x8, x4, pd1_nosp
+  li x1, ' '
+  call x9, putc
+pd1_nosp:
+  li x5, 1
+  add x6, x6, x5
+  jmp pd1_col
+pd1_row_end:
+  call x9, newline
+  li x5, 16
+  add x2, x2, x5
+  sub x3, x3, x4
+  jmp pd1_row
+pd1_done:
+  pop x9
+  ret x9
+pd1_oob:
+  fail s_oob
+
 s_err:       .asciiz "error: "
+s_badaddr:  .asciiz "bad address"
+s_badcount: .asciiz "bad count"
+s_oob:      .asciiz "address out of range"
+hdr:        .asciiz "            0  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F\r\n"
 msg_help:
   .asciiz "CRIS monitor\r\n"
   .asciiz "  d ADDR [COUNT]    dump memory (hex address; decimal count, default 256)\r\n"
@@ -191,6 +451,7 @@ prev_conn:  .space 4
 linebuf:    .space 256
 line_len:   .space 4
 jumped:     .space 4
+dump_addr:  .space 4
 
 .org 0xFFFC10
 .word mon_start
