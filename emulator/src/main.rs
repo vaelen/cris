@@ -10,7 +10,18 @@ const DEFAULT_STEPS: u64 = 10_000_000;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let files: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    let mut files: Vec<&String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--steps" {
+            i += 2;
+            continue;
+        }
+        if !args[i].starts_with("--") {
+            files.push(&args[i]);
+        }
+        i += 1;
+    }
     if files.is_empty() {
         eprintln!("usage: cris_emu <program.bin|program.hex>... [--steps N]");
         return ExitCode::from(2);
