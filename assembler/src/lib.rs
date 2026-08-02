@@ -208,6 +208,22 @@ pub(crate) fn pass1(lines: &[Line]) -> Result<(Vec<AssembledLine>, HashMap<Strin
                 out.push(AssembledLine { src: ln.number, addr, text: stmt.to_string() });
                 addr = next;
             }
+            ".ascii" | ".asciiz" => {
+                let items = parse_strings(rest, ln.number)?;
+                let n: u32 = items
+                    .iter()
+                    .map(|s| s.len() as u32 + if directive == ".asciiz" { 1 } else { 0 })
+                    .sum();
+                let (next, ok) = addr.overflowing_add(n);
+                if ok || next > 0x0100_0000 {
+                    return Err(AsmError {
+                        line: ln.number,
+                        message: "image extends past the end of RAM".into(),
+                    });
+                }
+                out.push(AssembledLine { src: ln.number, addr, text: stmt.to_string() });
+                addr = next;
+            }
             ".space" => {
                 let n = eval(rest, &symbols, ln.number)?;
                 let (next, ok) = addr.overflowing_add(n);
@@ -617,6 +633,16 @@ fn emit_data(
             let zeros = vec![0u8; n];
             append(segments, al.addr, &zeros);
         }
+        ".ascii" | ".asciiz" => {
+            let mut bytes = Vec::new();
+            for s in parse_strings(rest, al.src)? {
+                bytes.extend_from_slice(&s);
+                if directive == ".asciiz" {
+                    bytes.push(0);
+                }
+            }
+            append(segments, al.addr, &bytes);
+        }
         _ => {}
     }
     Ok(())
@@ -630,7 +656,9 @@ fn pass2(
     for al in lines {
         let (directive, rest) = split_first_word(&al.text);
         match directive {
-            ".byte" | ".word" | ".space" => emit_data(directive, rest, al, symbols, &mut segments)?,
+            ".byte" | ".word" | ".space" | ".ascii" | ".asciiz" => {
+                emit_data(directive, rest, al, symbols, &mut segments)?
+            }
             _ => {
                 let bytes = encode_instruction(directive, rest, al.addr, symbols, al.src)?;
                 append(&mut segments, al.addr, &bytes);
@@ -837,5 +865,26 @@ done: halt
         assert!(parse_strings("", 1).unwrap_err().message.contains("quoted string"));
         assert!(parse_strings(r#""a\q""#, 1).unwrap_err().message.contains("unknown escape"));
         assert!(parse_strings(r#""a\x""#, 1).unwrap_err().message.contains("hex"));
+    }
+
+    #[test]
+    fn assemble_ascii_and_asciiz() {
+        let src = "\
+msg:  .ascii \"Hi\", \" there\"
+z:    .asciiz \"Yo\", \"!\"
+end:  halt
+";
+        let segs = assemble(src).unwrap();
+        assert_eq!(segs.len(), 1);
+        assert_eq!(&segs[0].1[0..8], b"Hi there");
+        assert_eq!(&segs[0].1[8..13], b"Yo\0!\0");
+    }
+
+    #[test]
+    fn pass1_ascii_layout() {
+        let src = ".asciiz \"ab\", \"c\"\nhalt\n";
+        let (assembled, _) = pass1(&lex(src)).unwrap();
+        assert_eq!(assembled[0].addr, 0);
+        assert_eq!(assembled[1].addr, 5);
     }
 }
