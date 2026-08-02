@@ -263,6 +263,7 @@ Example:
       la x1, 0x100
       store_at x1, 42
       halt
+```
 
 ## Limits and Errors
 
