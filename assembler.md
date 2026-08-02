@@ -61,7 +61,7 @@ comment, or a statement:
   whose value is the current address.
 - The statement after the label is optional (a line may contain only a
   label).
-- There are no line continuations and no include files.
+- There are no line continuations.
 
 ## Expressions
 
@@ -214,6 +214,7 @@ machine instruction.
 | `.word e1, e2, …`       | emit one 4-byte little-endian word per expression               |
 | `.space n`              | emit `n` zero bytes                                             |
 | `.org addr`             | set the current address to `addr`; moving backwards is an error |
+| `.include "file"`       | insert the raw text of `file` at this point (see below)         |
 | `.equ name, expr`       | define constant `name` with the value of `expr`                 |
 
 Notes:
@@ -227,6 +228,24 @@ Notes:
   string, C-style escapes are decoded: `\a \b \f \n \r \t \v \\ \' \" \? \0`
   and `\xHH` (1–2 hex digits). `#` inside a string is literal, not a comment.
   `.asciiz` appends a NUL byte after each string.
+
+## `.include`
+
+`.include "file"` inserts the raw text of `file` at the point of the
+directive — identical to pasting the file in by hand. One file per
+directive.
+
+- The path is relative to the directory of the file containing the
+  directive; nested includes resolve relative to their own file.
+- Inclusion happens before macro expansion, so a `.macro` defined in an
+  included file can be used by the includer (and vice versa).
+- A file that includes itself, directly or through another file, is an
+  error. Including the same file twice is allowed; duplicate labels or
+  constants then error as usual.
+- Included lines keep a single running line count (as if pasted), so an
+  error inside an included file reports the main input's name and the
+  pasted position. Errors naming a missing file or a cycle include the
+  path.
 
 ## Macros
 

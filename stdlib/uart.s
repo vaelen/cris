@@ -2,9 +2,9 @@
 # Copyright 2026 Andrew C. Young <andrew@vaelen.org>
 # SPDX-License-Identifier: MIT
 #
-# Label-based library for the CRIS emulator's UART devices. Paste this file
-# into a program (or include it once the assembler supports includes). It has
-# no .org; code and data sit wherever the program places them.
+# Label-based library for the CRIS emulator's UART devices. Include this file
+# with `.include "stdlib/uart.s"`. It has no .org; code and data sit wherever
+# the program places them.
 # Calling code must be within the assembler's signed 16-bit branch/call range
 # of these routines (about ±32 KB) — paste this file near the code that calls it.
 # putc/puts busy-wait forever if called before uart_init sets uart_base.
