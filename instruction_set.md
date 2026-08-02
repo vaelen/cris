@@ -212,26 +212,7 @@ so the interrupt is not re-delivered at every instruction boundary.
 
 ## Tooling
 
-- `cris_emu <file…> [--steps N]` runs a program. A `.hex` file (Intel HEX) is
-  loaded at its record addresses; repeated `.hex` files load different parts of
-  memory. A `.bin` file (raw 4-byte little-endian words) is loaded at address 0
-  (at most one per invocation). Runs up to `N` steps (default 10,000,000), then
-  prints `program halted`, all 16 registers, and the final `IP`.
-- `cris_as [-f bin|hex] [-o out] input.s` assembles source into a flat `.bin`
-  (default) or Intel `.hex` image. Supports labels, `.byte`/`.word`/`.space`/
-  `.org`/`.equ` directives, parameterized `.macro` blocks, arithmetic
-  expressions in operands, and the `la rd, addr` pseudo-instruction (clobbers
-  `x13`). Example:
-  ```asm
-    la x1, msg
-    la x3, 0xF0000000
-    li x4, 1
-  loop:
-    lbu x2, [x1 + 0]
-    beq x2, x0, done
-    sb [x3], x2            # UART_DATA is byte-access only: use sb
-    add x1, x1, x4         # add is register-only; keep a 1 in x4
-    jmp loop
-  done: halt
-  msg: .byte 'H', 'i', 0
-  ```
+The assembly language, the `cris_as` assembler, and the `cris_emu`
+emulator are documented in [assembler.md](assembler.md). See
+[instruction_set.md's ISA reference above](#instruction-formats) for the
+machine-level instruction encodings.
