@@ -200,3 +200,67 @@ la rd, expr
 
 The expansion is always 12 bytes, so labels used as the expression resolve
 correctly even when they appear later in the file.
+
+## Directives
+
+Directives are statements that control assembly rather than emitting a
+machine instruction.
+
+| Directive         | Meaning                                                         |
+| ----------------- | --------------------------------------------------------------- |
+| `.byte e1, e2, …` | emit one byte per expression (the low 8 bits of each value)     |
+| `.word e1, e2, …` | emit one 4-byte little-endian word per expression               |
+| `.space n`        | emit `n` zero bytes                                             |
+| `.org addr`       | set the current address to `addr`; moving backwards is an error |
+| `.equ name, expr` | define constant `name` with the value of `expr`                 |
+
+Notes:
+
+- `.equ` may reference earlier labels and constants. A forward reference
+  (to a symbol defined later in the file) is an error.
+- `.org` is useful for placing code at a specific address, for example the
+  exception vector table at the top of memory.
+- `.byte` and `.word` accept comma-separated lists.
+
+## Macros
+
+Macros let you name a block of lines and instantiate it with arguments.
+
+```
+.macro name p1, p2, …
+  ... body ...
+.endm
+```
+
+Within the body, a parameter is written as `\p1` (backslash followed by
+the parameter name). A macro is invoked like an instruction:
+
+```
+name a1, a2, …
+```
+
+The arguments are split on commas and trimmed, then substituted for the
+`\p` tokens in the body. The number of arguments must match the number of
+parameters.
+
+Rules and limitations:
+
+- Macros are expanded before labels and addresses are computed, so a macro
+  body may contain labels, instructions, and directives.
+- Macro definitions produce no output by themselves.
+- Macros cannot be nested (a `.macro` inside a `.macro` body is not
+  supported).
+- `.endm` without a matching `.macro`, a `.macro` with no `.endm`, a
+  duplicate macro name, and a wrong argument count are all assembly errors.
+
+Example:
+
+```asm
+.macro store_at r, v
+  li x7, \v
+  sw [\r], x7
+.endm
+      la x1, 0x100
+      store_at x1, 42
+      halt
+```
